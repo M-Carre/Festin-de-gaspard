@@ -1,11 +1,17 @@
 import './style.css';
 import {
   HEROES, HERO_ORDER, ALLIES, ALLY_ORDER, ENEMIES, SPECIALS, UPGRADES, LEVELS, BONUS_LEVEL, upgradeCost, VIEW_H, WORLD_W,
+  SAUCER_X, SAUCER_HW, WORKSHOP_EDGE,
 } from './data.js';
 import { Battle, GiftRun } from './engine.js';
 import { Renderer } from './renderer.js';
 import { iconURL } from './art.js';
-import { initAudio, setMuted, isMuted, sfx } from './audio.js';
+import {
+  initAudio, hookUnlock, setMuted, isMuted, sfx, audioState,
+} from './audio.js';
+import {
+  playTrack, playJingle, setMusicMuted, isMusicMuted, duckMusic, musicStatus, renderOffline, trackNames,
+} from './music.js';
 import { loadSave, writeSave, resetSave } from './save.js';
 
 const $ = (sel) => document.querySelector(sel);
@@ -15,6 +21,8 @@ const coarse = window.matchMedia('(pointer: coarse)').matches;
 
 let save = loadSave();
 setMuted(!!save.muted);
+setMusicMuted(!!save.musicMuted);
+hookUnlock();
 
 const els = {
   screen: $('#screen'), battle: $('#battle'), stage: $('#stage'), cv: $('#cv'), modal: $('#modal'),
@@ -29,6 +37,7 @@ const hud = {
 $('#hud-biscuit-icon').src = iconURL('biscuit', 40);
 
 const renderer = new Renderer(els.cv);
+renderer.setRadar($('#radar'));
 let game = null;
 let paused = false;
 let resultShown = false;
@@ -49,6 +58,7 @@ function persist() {
 
 function showScreen(html, cls = '') {
   hideBattle();
+  playTrack('menu');
   els.screen.classList.remove('hidden');
   els.screen.className = `screen ${cls}`;
   els.screen.innerHTML = html;
@@ -59,6 +69,7 @@ function hideBattle() {
   els.battle.classList.add('hidden');
   game = null;
   paused = false;
+  duckMusic(false);
   clearInputs();
 }
 
@@ -80,7 +91,10 @@ function screenMenu() {
         <button class="btn" data-go="upgrades" type="button">Améliorations ${coinsHTML()}</button>
         <button class="btn" data-go="heroes" type="button">Choisir un héros</button>
         <button class="btn" data-go="help" type="button">Comment jouer ?</button>
-        <button class="btn small" data-act="mute" type="button">Son : ${isMuted() ? 'coupé' : 'activé'}</button>
+        <div class="audio-row">
+          <button class="btn small ${isMusicMuted() ? 'off' : ''}" data-act="music" type="button" aria-pressed="${!isMusicMuted()}">Musique : ${isMusicMuted() ? 'coupée' : 'activée'}</button>
+          <button class="btn small ${isMuted() ? 'off' : ''}" data-act="mute" type="button" aria-pressed="${!isMuted()}">Effets : ${isMuted() ? 'coupés' : 'activés'}</button>
+        </div>
         <button class="btn small off" data-act="reset" type="button">Effacer la sauvegarde</button>
       </div>
     </div>`, 'menu-screen');
@@ -188,11 +202,13 @@ function screenHelp() {
     <div class="wrap help">
       <div class="topbar"><button class="btn small" data-go="back" type="button">Retour</button><h2>Comment jouer ?</h2><span style="width:70px"></span></div>
       <div class="card"><h3>Le but</h3>
-        <p>Des aliens-aliments mécanisés débarquent de leur soucoupe pour voler le festin de lasagnes de Noël. Protège l'atelier du Père Noël, à gauche, jusqu'à la fin de la dernière vague !</p></div>
+        <p>Des aliens-aliments mécanisés débarquent de leur soucoupe pour voler le festin de lasagnes de Noël. Protège l'atelier du Père Noël, à gauche, jusqu'à la fin de la dernière vague !</p>
+        <p><b>Victoire éclair :</b> la Soucoupe-Mère, tout à droite du terrain, peut être attaquée par tes alliés et ton héros. Elle a énormément de points de vie (et se défend), mais si tu la détruis, tu gagnes tout de suite, avec un gros bonus de pièces. Dès le niveau 3, ne compte pas gagner sans améliorations !</p></div>
       <div class="card"><h3>Déplacer le héros</h3>
         <ul>
           <li>Ordinateur : flèches <kbd>←</kbd> <kbd>→</kbd> ou <kbd>Q</kbd> <kbd>D</kbd>.</li>
           <li>Téléphone : gros boutons ◀ ▶ en bas de l'écran.</li>
+          <li>Le terrain est long : la caméra suit ton héros. Fais glisser le doigt ou la souris sur l'écran pour regarder ailleurs, touche la petite carte en haut à droite, ou appuie sur « Revenir au héros » (touche <kbd>C</kbd>). Les pastilles sur les bords te signalent l'atelier ou les aliens hors de l'écran.</li>
           <li>Ton héros attaque tout seul : il lance des boules de Noël de loin et donne des coups de poêle de près.</li>
         </ul></div>
       <div class="card"><h3>Invoquer des alliés</h3>
@@ -200,7 +216,7 @@ function screenHelp() {
       <div class="card"><h3>Attaques spéciales</h3>${specials}<p>Chaque attaque a un temps de recharge affiché sur son bouton.</p></div>
       <div class="card"><h3>Entre les niveaux</h3>
         <p>Gagne des pièces, puis achète des améliorations : PV et dégâts du héros, alliés, attaques spéciales, biscuits et solidité de l'atelier. Le niveau bonus te laisse attraper des cadeaux pour gagner encore plus de pièces.</p>
-        <p>Raccourcis : <kbd>P</kbd> pause · <kbd>M</kbd> muet. Ta progression est sauvegardée automatiquement sur cet appareil.</p></div>
+        <p>Raccourcis : <kbd>P</kbd> pause · <kbd>M</kbd> musique · <kbd>S</kbd> effets sonores (boutons ♪ et haut-parleur en haut de l'écran). Ta progression est sauvegardée automatiquement sur cet appareil.</p></div>
     </div>`);
 }
 
@@ -223,8 +239,11 @@ els.screen.addEventListener('click', (ev) => {
   if (t.dataset.act === 'mute') {
     save.muted = !save.muted; setMuted(save.muted); persist(); sfx('click'); screenMenu(); return;
   }
+  if (t.dataset.act === 'music') {
+    save.musicMuted = !isMusicMuted(); setMusicMuted(save.musicMuted); persist(); sfx('click'); screenMenu(); return;
+  }
   if (t.dataset.act === 'reset') {
-    if (t.dataset.confirm) { save = resetSave(); setMuted(false); sfx('click'); screenMenu(); return; }
+    if (t.dataset.confirm) { save = resetSave(); setMuted(false); setMusicMuted(false); sfx('click'); screenMenu(); return; }
     t.dataset.confirm = '1'; t.textContent = 'Appuie encore pour confirmer'; return;
   }
   if (t.dataset.level) {
@@ -328,6 +347,9 @@ function startBattle(levelId) {
   els.battle.classList.remove('hidden');
   els.modal.classList.add('hidden');
   buildControls(bonus);
+  playTrack(bonus ? 'bonus' : 'battle');
+  duckMusic(false);
+  renderer.worldW = game.worldW;
   hud.heroName.textContent = HEROES[save.hero].nom;
   layout();
   renderer.updateCamera(game, 0, true);
@@ -336,6 +358,7 @@ function startBattle(levelId) {
   els.heroDown.classList.add('hidden');
   tipIdx = -1;
   muteButtonState();
+  drag = null;
 }
 
 // ------------------------------------------------------------------ disposition adaptative
@@ -346,7 +369,8 @@ function layout() {
   const H = window.innerHeight;
   const aw = els.stage.clientWidth || W;
   const ah = els.stage.clientHeight || H;
-  const viewW = Math.max(400, Math.min(WORLD_W, (VIEW_H * aw) / ah));
+  const worldW = game ? game.worldW : WORLD_W;
+  const viewW = Math.max(400, Math.min(worldW, (VIEW_H * aw) / ah));
   const cssH = Math.min(ah, (aw * VIEW_H) / viewW);
   const cssW = (cssH * viewW) / VIEW_H;
   renderer.resize(viewW, Math.round(cssW), Math.round(cssH));
@@ -356,6 +380,77 @@ function layout() {
 window.addEventListener('resize', layout);
 window.addEventListener('orientationchange', () => setTimeout(layout, 120));
 if (window.visualViewport) window.visualViewport.addEventListener('resize', layout);
+
+// ------------------------------------------------------------------ caméra : glisser, carte, repères
+
+let drag = null;
+const clampN = (v, a, b) => Math.max(a, Math.min(b, v));
+
+function frontX() {
+  if (!game || !game.enemies.length) return SAUCER_X - SAUCER_HW;
+  return game.enemies.reduce((m, e) => Math.min(m, e.x), 99999);
+}
+
+function hotHit(rect, vx, vy) {
+  return rect && vx >= rect.x && vx <= rect.x + rect.w && vy >= rect.y && vy <= rect.y + rect.h;
+}
+
+els.cv.addEventListener('pointerdown', (ev) => {
+  if (!game || game.mode !== 'battle' || (ev.pointerType === 'mouse' && ev.button !== 0)) return;
+  initAudio();
+  drag = { id: ev.pointerId, sx: ev.clientX, sy: ev.clientY, cam0: renderer.cam, moved: false };
+  try { els.cv.setPointerCapture(ev.pointerId); } catch { /* ignore */ }
+});
+
+els.cv.addEventListener('pointermove', (ev) => {
+  if (!drag || drag.id !== ev.pointerId || !game) return;
+  const dx = ev.clientX - drag.sx;
+  if (!drag.moved && Math.abs(dx) < 8) return;
+  if (!drag.moved) { drag.moved = true; renderer.dragging = true; }
+  renderer.manualCam = clampN(drag.cam0 - dx / (renderer.cssScale || 1), 0, renderer.maxCam);
+  renderer.manualT = 5;
+});
+
+function endDrag(ev) {
+  if (!drag || drag.id !== ev.pointerId) return;
+  const d = drag;
+  drag = null;
+  renderer.dragging = false;
+  if (d.moved || !game || ev.type === 'pointercancel') return;
+  const r = els.cv.getBoundingClientRect();
+  const k = renderer.cssScale || 1;
+  const vx = (ev.clientX - r.left) / k;
+  const vy = (ev.clientY - r.top) / k;
+  if (hotHit(renderer.hot.left, vx, vy)) renderer.panTo(WORKSHOP_EDGE + renderer.viewW * 0.3, 6);
+  else if (hotHit(renderer.hot.right, vx, vy)) renderer.panTo(Math.min(frontX(), SAUCER_X) - renderer.viewW * 0.25, 6);
+}
+els.cv.addEventListener('pointerup', endDrag);
+els.cv.addEventListener('pointercancel', endDrag);
+
+els.cv.addEventListener('wheel', (ev) => {
+  if (!game || game.mode !== 'battle') return;
+  ev.preventDefault();
+  const d = Math.abs(ev.deltaX) > Math.abs(ev.deltaY) ? ev.deltaX : ev.deltaY;
+  renderer.panBy(d / (renderer.cssScale || 1), 5);
+}, { passive: false });
+
+const radarEl = $('#radar');
+let radarDrag = false;
+function radarPan(ev) {
+  if (!game || game.mode !== 'battle') return;
+  const r = radarEl.getBoundingClientRect();
+  renderer.panTo(renderer.radarToWorld(ev.clientX - r.left), 6);
+}
+radarEl.addEventListener('pointerdown', (ev) => {
+  ev.preventDefault();
+  initAudio();
+  radarDrag = true;
+  try { radarEl.setPointerCapture(ev.pointerId); } catch { /* ignore */ }
+  radarPan(ev);
+});
+radarEl.addEventListener('pointermove', (ev) => { if (radarDrag) radarPan(ev); });
+for (const type of ['pointerup', 'pointercancel']) radarEl.addEventListener(type, () => { radarDrag = false; });
+$('#btn-recenter').addEventListener('click', () => { initAudio(); sfx('click'); renderer.recenter(); });
 
 // ------------------------------------------------------------------ entrées
 
@@ -407,7 +502,9 @@ window.addEventListener('keydown', (ev) => {
   }
   if (ev.repeat) return;
   if (k === 'p' || k === 'escape') { ev.preventDefault(); togglePause(); return; }
-  if (k === 'm') { toggleMute(); return; }
+  if (k === 'm') { toggleMusic(); return; }
+  if (k === 's') { toggleMute(); return; }
+  if (k === 'c') { renderer.recenter(); return; }
   if (paused) return;
   if (['1', '2', '3', '4'].includes(k)) { ev.preventDefault(); initAudio(); doSummon(ALLY_ORDER[Number(k) - 1]); return; }
   const si = SPECIALS.findIndex((s) => s.key === k);
@@ -430,24 +527,39 @@ els.battle.addEventListener('contextmenu', (e) => e.preventDefault());
 
 function muteButtonState() {
   $('#btn-mute').classList.toggle('muted', isMuted());
-  $('#btn-mute').setAttribute('aria-label', isMuted() ? 'Activer le son' : 'Couper le son');
+  $('#btn-mute').setAttribute('aria-label', isMuted() ? 'Activer les effets sonores' : 'Couper les effets sonores');
+  $('#btn-mute').setAttribute('aria-pressed', String(!isMuted()));
+  $('#btn-music').classList.toggle('muted', isMusicMuted());
+  $('#btn-music').setAttribute('aria-label', isMusicMuted() ? 'Activer la musique' : 'Couper la musique');
+  $('#btn-music').setAttribute('aria-pressed', String(!isMusicMuted()));
 }
 
 function toggleMute() {
+  initAudio();
   save.muted = !isMuted();
   setMuted(save.muted);
   persist();
   muteButtonState();
+  sfx('click');
+}
+
+function toggleMusic() {
   initAudio();
+  save.musicMuted = !isMusicMuted();
+  setMusicMuted(save.musicMuted);
+  persist();
+  muteButtonState();
   sfx('click');
 }
 
 $('#btn-mute').addEventListener('click', toggleMute);
+$('#btn-music').addEventListener('click', toggleMusic);
 $('#btn-pause').addEventListener('click', () => { initAudio(); sfx('click'); togglePause(); });
 
 function togglePause(force) {
   if (!game || game.state !== 'playing' || resultShown) return;
   paused = force === undefined ? !paused : force;
+  duckMusic(paused);
   if (paused) {
     clearInputs();
     els.modal.innerHTML = `<div class="panel" role="dialog" aria-label="Pause">
@@ -497,10 +609,14 @@ function finishBattle() {
   const last = !bonus && currentLevel === LEVELS.length;
   let title; let text;
   if (bonus) { title = 'Bien joué !'; text = record ? 'Nouveau record de cadeaux !' : 'Quelle belle récolte de cadeaux !'; }
+  else if (r.bySaucer) { title = 'Soucoupe détruite !'; text = "Victoire éclair : la Soucoupe-Mère explose en feu d'artifice et les aliens s'enfuient. Le festin est sauvé !"; }
   else if (r.won) { title = 'Victoire !'; text = last ? "Le Roi Camembot est battu : le Pôle Nord est sauvé et le festin aussi !" : "Le festin de lasagnes est sauvé !"; }
-  else { title = 'Défaite…'; text = "Les aliens ont emporté le festin. Améliore tes forces et retente ta chance !"; }
+  else { title = 'Défaite…'; text = "Les aliens ont emporté le festin. Dépense tes pièces dans l'atelier d'améliorations, puis retente ta chance plus fort !"; }
   const stars = r.won && !bonus ? `<div class="big-stars">${starsHTML(r.stars, 54)}</div>` : '';
-  const detail = bonus ? `${game.collected} cadeaux attrapés` : r.won ? `Pièces : ${r.base} (aliens) + ${r.bonus} (niveau et étoiles)` : `Pièces de consolation : ${r.coins}`;
+  const detail = bonus ? `${game.collected} cadeaux attrapés`
+    : r.bySaucer ? `Pièces : ${r.base} (aliens) + ${r.bonus} (niveau et étoiles) + ${r.saucerBonus} (bonus soucoupe)`
+      : r.won ? `Pièces : ${r.base} (aliens) + ${r.bonus} (niveau et étoiles)` : `Pièces de consolation : ${r.coins}`;
+  const lost = !bonus && !r.won;
   const next = !bonus && r.won && currentLevel < LEVELS.length
     ? '<button class="btn green big" data-m="next" type="button">Niveau suivant</button>' : '';
   els.modal.innerHTML = `<div class="panel" role="dialog" aria-label="${title}">
@@ -511,8 +627,9 @@ function finishBattle() {
     <div class="sub-gain">${detail}</div>
     <div class="btns">
       ${next}
-      <button class="btn ${next ? '' : 'green'}" data-m="retry" type="button">${r.won ? 'Rejouer' : 'Réessayer'}</button>
-      <button class="btn" data-m="upgrades" type="button">Améliorations</button>
+      ${lost ? '<button class="btn green big" data-m="upgrades" type="button">Acheter des améliorations</button>' : ''}
+      <button class="btn ${next || lost ? '' : 'green'}" data-m="retry" type="button">${r.won ? 'Rejouer' : 'Réessayer'}</button>
+      ${lost ? '' : '<button class="btn" data-m="upgrades" type="button">Améliorations</button>'}
       <button class="btn" data-m="menu" type="button">Choisir un niveau</button>
     </div></div>`;
   els.modal.classList.remove('hidden');
@@ -524,6 +641,8 @@ const TIPS = [
   { at: 1, dur: 6, text: coarse ? 'Maintiens ◀ ▶ pour déplacer ton héros. Il attaque tout seul !' : 'Déplace ton héros avec ← → ou Q D. Il attaque tout seul !' },
   { at: 9, dur: 7, text: coarse ? 'Touche un allié en bas pour l\'invoquer (il coûte des biscuits).' : 'Invoque des alliés avec les boutons du bas ou les touches 1 à 4.' },
   { at: 18, dur: 7, text: 'Les attaques spéciales brillent quand elles sont prêtes : utilise-les !' },
+  { at: 27, dur: 7, text: coarse ? 'Le terrain est long : glisse le doigt ou touche la carte en haut pour regarder plus loin.' : 'Le terrain est long : glisse à la souris, utilise la molette ou clique sur la carte en haut.' },
+  { at: 36, dur: 8, text: 'À droite, la Soucoupe-Mère est attaquable : une très grosse poussée de tes alliés peut la détruire !' },
 ];
 let tipIdx = -1;
 const cache = {};
@@ -577,6 +696,8 @@ function updateHud() {
     setText('herot', hud.heroTxt, `${Math.ceil(g.timeLeft)} s`);
     hud.heroName.textContent = 'Temps';
   }
+  const manual = renderer.manual && g.mode === 'battle';
+  if (cache.recenter !== manual) { cache.recenter = manual; $('#btn-recenter').classList.toggle('hidden', !manual); }
   const b = g.banner;
   if (b.t > 0) {
     els.bannerText.textContent = b.text;
@@ -585,7 +706,7 @@ function updateHud() {
   } else els.banner.style.opacity = 0;
 
   if (g.mode === 'battle' && g.levelId === 1) {
-    const idx = TIPS.findIndex((t) => g.t >= t.at && g.t < t.at + t.dur);
+    const idx = g.state !== 'playing' ? -1 : TIPS.findIndex((t) => g.t >= t.at && g.t < t.at + t.dur);
     if (idx !== tipIdx) {
       tipIdx = idx;
       if (idx >= 0) { els.tip.textContent = TIPS[idx].text; els.tip.classList.remove('hidden'); } else els.tip.classList.add('hidden');
@@ -598,6 +719,16 @@ function updateHud() {
 }
 
 // ------------------------------------------------------------------ boucle principale
+
+function handleEvent(e) {
+  if (e === 'win' || e === 'lose') {
+    if (isMusicMuted()) sfx(e);
+    else playJingle(e === 'win' ? 'victory' : 'defeat', { delay: game.winKind === 'saucer' ? 1.1 : 0.05, then: 'menu' });
+    return;
+  }
+  if (e === 'boss' && game.mode === 'battle' && game.level.boss && game.waveIdx === game.level.waves.length - 1) playTrack('boss');
+  sfx(e);
+}
 
 let last = performance.now();
 let acc = 0;
@@ -615,13 +746,13 @@ function frame(now) {
       game.update(STEP);
       acc -= STEP;
     }
-    for (const e of game.ev) sfx(e);
+    for (const e of game.ev) handleEvent(e);
     game.ev.length = 0;
   }
   renderer.updateCamera(game, dt);
   renderer.draw(game, paused ? 0 : dt);
   updateHud();
-  if (!resultShown && game.state !== 'playing' && game.endT > (game.state === 'won' ? 1.8 : 1.3)) finishBattle();
+  if (!resultShown && game.state !== 'playing' && game.endT > (game.state === 'won' ? (game.winKind === 'saucer' ? 3.8 : 1.8) : 1.3)) finishBattle();
 }
 requestAnimationFrame(frame);
 
@@ -629,6 +760,8 @@ requestAnimationFrame(frame);
 window.__festin = {
   get game() { return game; },
   get save() { return save; },
+  get renderer() { return renderer; },
+  audio: { audioState, musicStatus, renderOffline, trackNames, isMusicMuted, isMuted },
 };
 
 go('menu');

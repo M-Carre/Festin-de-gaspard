@@ -1,7 +1,8 @@
 import {
-  WORLD_W, WORKSHOP_EDGE, SPAWN_X, ADVANCE_LIMIT, LANE_MIN, LANE_MAX, MAX_BISCUITS, START_BISCUITS,
+  WORLD_W, BONUS_W, WORKSHOP_EDGE, SPAWN_X, ADVANCE_LIMIT, LANE_MIN, LANE_MAX, MAX_BISCUITS, START_BISCUITS,
   BASE_REGEN, WORKSHOP_BASE_HP, MAX_ALLIES, HEROES, ALLIES, ALLY_ORDER, ENEMIES, SPECIALS, LEVELS,
-  BONUS_LEVEL, levelHpMul,
+  BONUS_LEVEL, SAUCER_X, SAUCER_HW, SAUCER_BASE_Y, SAUCER_REINFORCE_AT, SAUCER_ZAP_RANGE, SAUCER_ZAP_EVERY,
+  saucerBonusCoins,
 } from './data.js';
 
 const rnd = (a, b) => a + Math.random() * (b - a);
@@ -21,6 +22,8 @@ class Base {
     this.fx = [];
     this.floats = [];
     this.input = { left: false, right: false };
+    this.worldW = WORLD_W;
+    this.heroMaxX = WORLD_W - 60;
   }
 
   emit(name) {
@@ -86,7 +89,7 @@ class Base {
       h.walk = Math.max(0, h.walk - dt * 8);
       h.moveDir = 0;
     }
-    let max = WORLD_W - 60;
+    let max = this.heroMaxX;
     if (blockers) {
       for (const e of blockers) {
         if (e.x > old - 4) max = Math.min(max, e.x - e.hw - h.hw - 2);
@@ -119,7 +122,17 @@ export class Battle extends Base {
     this.stormTick = 0;
     this.shake = 0;
     this.banner = { text: '', sub: '', t: 0 };
-    this.hpMul = levelHpMul(levelId);
+    this.hpMul = this.level.hp;
+    this.dmgMul = this.level.dmg;
+    this.speedMul = this.level.speed;
+    this.rateMul = this.level.rate;
+    this.winKind = null;
+    this.heroMaxX = SAUCER_X - SAUCER_HW - 4;
+    this.saucer = {
+      isSaucer: true, side: 'enemy', id: 'saucer', x: SAUCER_X, y: SAUCER_BASE_Y, hw: SAUCER_HW,
+      hp: this.level.saucerHp, max: this.level.saucerHp, hit: 0, lastHit: -99, dead: false, gone: false,
+      explT: 0, nextBlast: 0, reinf: 0, zapCd: SAUCER_ZAP_EVERY, acc: 0, accT: 0, damageTaken: 0,
+    };
 
     const wsMax = Math.round(WORKSHOP_BASE_HP * (1 + 0.2 * this.lv('atelier')));
     this.workshop = { hp: wsMax, max: wsMax, hit: 0 };
@@ -183,7 +196,7 @@ export class Battle extends Base {
     const wave = this.level.waves[idx];
     const q = [];
     for (const [type, n, every, start = 0] of wave.groups) {
-      for (let i = 0; i < n; i++) q.push({ at: 0.6 + start + i * every, type });
+      for (let i = 0; i < n; i++) q.push({ at: 0.6 + (start + i * every) * this.rateMul, type });
     }
     q.sort((a, b) => a.at - b.at);
     this.waveQueue = q;
@@ -221,12 +234,12 @@ export class Battle extends Base {
     const u = {
       uid: nextUid++, side: 'enemy', id: type, def, x: x + rnd(-6, 6), y: rnd(LANE_MIN, LANE_MAX),
       hw: def.hw, hp: def.hp * this.hpMul, max: def.hp * this.hpMul,
-      dmg: def.dmg * (1 + 0.05 * (this.levelId - 1)), cd: rnd(0.2, def.atkCd), slowT: 0, slowMul: 1,
+      dmg: def.dmg * this.dmgMul, cd: rnd(0.2, def.atkCd), slowT: 0, slowMul: 1,
       freezeT: 0, anim: rnd(0, 10), walk: 0, atkT: 0, hitFlash: 0, minion,
       lobCd: def.lob ? 2 : 0, summonT: def.summon ? def.summon.every * 0.7 : 0, rage: false,
     };
     this.enemies.push(u);
-    this.spark(SPAWN_X, 410, ['#9dffb0', '#c7ffe0', '#ffffff'], 10, 150, { up: 80, grav: 120 });
+    this.spark(x, 410, ['#9dffb0', '#c7ffe0', '#ffffff'], 10, 150, { up: 80, grav: 120 });
     this.emit('spawn');
     return u;
   }
@@ -262,7 +275,7 @@ export class Battle extends Base {
     h.atkT = 0.35;
     h.atkKind = 'special';
     if (id === 'tarte') {
-      let bestX = Math.min(h.x + 260, WORLD_W - 70);
+      let bestX = Math.min(h.x + 260, SAUCER_X - SAUCER_HW);
       let bestN = 0;
       for (const e of this.enemies) {
         if (e.x < h.x - 20 || e.x > h.x + 520) continue;
@@ -270,6 +283,7 @@ export class Battle extends Base {
         for (const o of this.enemies) if (Math.abs(o.x - e.x) < 110) n++;
         if (n > bestN) { bestN = n; bestX = e.x; }
       }
+      if (bestN === 0 && !this.saucer.dead && this.saucer.x - this.saucer.hw - h.x < 520) bestX = this.saucer.x - this.saucer.hw + 10;
       this.effects.push({ type: 'pie', t: 0, dur: 0.75, x0: h.x + h.face * 20, y0: h.y - 70, x1: bestX, dmg: 125 * mul, r: 125 });
       this.emit('tarte');
     } else if (id === 'blizzard') {
@@ -289,13 +303,16 @@ export class Battle extends Base {
       const n = 11;
       for (let k = 0; k < n; k++) {
         let x;
+        const s = this.saucer;
         if (this.enemies.length && Math.random() < 0.6) {
           x = this.enemies[(Math.random() * this.enemies.length) | 0].x + rnd(-24, 24);
+        } else if (!s.dead && s.x - s.hw - h.x < 600 && Math.random() < 0.7) {
+          x = s.x - s.hw + rnd(0, 40);
         } else {
-          x = rnd(h.x + 60, Math.min(WORLD_W - 40, h.x + 640));
+          x = rnd(h.x + 60, Math.min(SAUCER_X - SAUCER_HW, h.x + 640));
         }
         this.effects.push({
-          type: 'gift', t: 0, delay: k * 0.11, fall: 0.5, x: clamp(x, 170, WORLD_W - 30), y: rnd(LANE_MIN + 5, LANE_MAX + 5),
+          type: 'gift', t: 0, delay: k * 0.11, fall: 0.5, x: clamp(x, 170, SAUCER_X - 10), y: rnd(LANE_MIN + 5, LANE_MAX + 5),
           dmg: 78 * mul, r: 62, color: ['#e63946', '#2a9d8f', '#f4a261', '#4361ee', '#b5179e'][k % 5],
         });
       }
@@ -312,11 +329,14 @@ export class Battle extends Base {
         if (opts.freeze) e.freezeT = Math.max(e.freezeT, opts.freeze);
       }
     }
+    const s = this.saucer;
+    if (s && !s.dead && !opts.noSaucer && Math.abs(s.x - x) <= r + s.hw - 14) this.hurtSaucer(dmg, opts);
   }
 
   // ---------- dégâts ----------
 
   hurt(t, amount, opts = {}) {
+    if (t.isSaucer) { this.hurtSaucer(amount, opts); return; }
     if (t.dead) return;
     if (t.isHero && t.inv > 0) return;
     t.hp -= amount;
@@ -351,6 +371,119 @@ export class Battle extends Base {
     }
   }
 
+  hurtSaucer(amount, opts = {}) {
+    const s = this.saucer;
+    if (!s || s.dead || this.state !== 'playing') return;
+    s.hp -= amount;
+    s.damageTaken += amount;
+    s.hit = 0.14;
+    s.lastHit = this.t;
+    s.acc += amount;
+    if (this.t - s.accT > 0.45) {
+      this.float(s.x + rnd(-26, 10), s.y - 135, String(Math.round(s.acc)), opts.big ? '#ffd23f' : '#ffffff', opts.big ? 24 : 19);
+      s.acc = 0;
+      s.accT = this.t;
+    }
+    this.spark(s.x - s.hw + rnd(0, 30), s.y - rnd(15, 80), ['#ffd86b', '#ffffff', '#c3cad8'], 2, 110, { up: 40 });
+    if (s.hp > 0) {
+      this.emit('saucerHit');
+      const ratio = s.hp / s.max;
+      let crossed = -1;
+      while (s.reinf < SAUCER_REINFORCE_AT.length && ratio <= SAUCER_REINFORCE_AT[s.reinf]) {
+        crossed = s.reinf;
+        s.reinf++;
+      }
+      if (crossed >= 0) this.callReinforcements(crossed);
+      return;
+    }
+    this.destroySaucer();
+  }
+
+  callReinforcements(i) {
+    const s = this.saucer;
+    const lv = this.levelId;
+    const n = 2 + Math.ceil(lv / 2);
+    const types = ['radis', 'brocoli'];
+    if (lv >= 3) types.push('tomate');
+    for (let k = 0; k < n; k++) this.spawnEnemy(types[k % types.length], s.x - s.hw - 4 - k * 14, true);
+    if (lv >= 5 && (i === 3 || i === 5)) this.spawnEnemy('chou', s.x - s.hw - 30, true);
+    this.banner = { text: 'La soucoupe appelle des renforts !', sub: '', t: 1.6 };
+    this.shake = Math.max(this.shake, 0.25);
+    this.emit('wave');
+  }
+
+  destroySaucer() {
+    const s = this.saucer;
+    s.dead = true;
+    s.hp = 0;
+    s.explT = 0;
+    s.nextBlast = 0;
+    for (const e of this.enemies) {
+      this.spark(e.x, e.y - 35, ['#9dffb0', '#ffe08a', '#c7c7d1', '#ffffff'], 14, 200, { up: 130, shape: 'bit' });
+    }
+    for (const e of this.enemies) e.dead = true;
+    this.enemies = [];
+    this.projs.length = 0;
+    this.state = 'won';
+    this.winKind = 'saucer';
+    this.endT = 0;
+    this.saucerBonus = saucerBonusCoins(this.levelId);
+    this.banner = { text: 'Soucoupe détruite !', sub: `Victoire éclair ! +${this.saucerBonus} pièces`, t: 3.4 };
+    this.shake = 1.2;
+    this.emit('saucerBoom');
+    this.emit('win');
+  }
+
+  updateSaucer(dt) {
+    const s = this.saucer;
+    s.hit = Math.max(0, s.hit - dt);
+    if (s.dead) {
+      s.explT += dt;
+      if (this.vfx) this.updateSaucerBlasts();
+      return;
+    }
+    s.zapCd -= dt;
+    if (s.zapCd > 0) return;
+    const edge = s.x - s.hw;
+    let target = null;
+    for (const a of this.allies) {
+      if (a.dead || edge - a.x > SAUCER_ZAP_RANGE) continue;
+      if (!target || a.x > target.x) target = a;
+    }
+    const h = this.hero;
+    if (!h.dead && edge - h.x < SAUCER_ZAP_RANGE * 0.8 && (!target || h.x > target.x + 30)) target = h;
+    if (!target) { s.zapCd = 0.5; return; }
+    s.zapCd = SAUCER_ZAP_EVERY;
+    const dmg = this.level.zap;
+    this.hurt(target, dmg);
+    for (const a of this.allies) if (a !== target && !a.dead && Math.abs(a.x - target.x) < 55) this.hurt(a, dmg * 0.6);
+    this.effects.push({ type: 'zap', t: 0, dur: 0.4, x0: s.x - s.hw + 14, y0: s.y - 56, x1: target.x, y1: target.y - 40 });
+    this.emit('zap');
+  }
+
+  updateSaucerBlasts() {
+    const s = this.saucer;
+    while (s.nextBlast <= s.explT && s.nextBlast < 1.5) {
+      s.nextBlast += 0.14;
+      const x = s.x + rnd(-s.hw, s.hw) * 0.9;
+      const y = s.y - rnd(20, 120);
+      this.spark(x, y, ['#ffd23f', '#ff9e5b', '#ff595e', '#ffffff'], 16, 230, { up: 60, grav: 120, life: 1.2 });
+      this.spark(x, y, ['#c3cad8', '#9aa5b8'], 5, 150, { shape: 'bit', up: 100 });
+      this.effects.push({ type: 'ring', t: 0, dur: 0.45, x, y, r: 46, color: '#ffd86b' });
+      this.emit('saucerPop');
+    }
+    if (!s.gone && s.explT >= 1.5) {
+      s.gone = true;
+      this.spark(s.x, s.y - 70, ['#ffffff', '#ffd23f', '#ff9e5b', '#ff595e', '#9dffb0'], 70, 460, { up: 200, grav: 160, life: 1.8, size: 1.6 });
+      this.spark(s.x, s.y - 70, ['#c3cad8', '#9aa5b8', '#6c7589'], 30, 380, { shape: 'bit', up: 260, life: 1.6, size: 1.8 });
+      this.spark(s.x, s.y - 70, ['#ff595e', '#ffca3a', '#8ac926', '#1982c4', '#ff9be0'], 50, 330, { shape: 'confetti', up: 220, grav: 140, life: 2 });
+      this.effects.push({ type: 'ring', t: 0, dur: 0.9, x: s.x, y: s.y - 20, r: 360, color: '#ffe3a8' });
+      this.effects.push({ type: 'ring', t: 0, dur: 0.6, x: s.x, y: s.y - 20, r: 200, color: '#ffffff' });
+      this.shake = 1.1;
+      this.emit('saucerBoom');
+    }
+  }
+
   hurtWorkshop(amount) {
     const w = this.workshop;
     if (w.hp <= 0) return;
@@ -376,10 +509,11 @@ export class Battle extends Base {
   updateProjs(dt) {
     for (let i = this.projs.length - 1; i >= 0; i--) {
       const p = this.projs[i];
+      if (!p) continue;
       p.t += dt;
       p.x += p.vx * dt;
       p.y = p.y0 - Math.sin(Math.min(1, p.t / p.life) * Math.PI) * 14;
-      let gone = p.t >= p.life || p.x < -20 || p.x > WORLD_W + 20;
+      let gone = p.t >= p.life || p.x < -20 || p.x > this.worldW + 20;
       if (!gone && p.side === 'ally') {
         for (const e of this.enemies) {
           if (!e.dead && Math.abs(e.x - p.x) <= e.hw + 6) {
@@ -388,6 +522,12 @@ export class Battle extends Base {
             gone = true;
             break;
           }
+        }
+        const sc = this.saucer;
+        if (!gone && sc && !sc.dead && Math.abs(sc.x - p.x) <= sc.hw - 4) {
+          this.hurtSaucer(p.dmg, { big: p.big });
+          this.spark(p.x, p.y, ['#ffffff', '#cfe9ff'], 4, 110);
+          gone = true;
         }
       } else if (!gone) {
         const h = this.hero;
@@ -434,7 +574,7 @@ export class Battle extends Base {
           this.emit('giftHit');
           done = true;
         }
-      } else if (e.type === 'storm' || e.type === 'ring') {
+      } else if (e.type === 'storm' || e.type === 'ring' || e.type === 'zap') {
         if (e.t >= e.dur) done = true;
       }
       if (done) this.effects.splice(i, 1);
@@ -472,6 +612,11 @@ export class Battle extends Base {
       for (const e of this.enemies) {
         const d = Math.abs(e.x - u.x) - e.hw - u.hw;
         if (d < bd) { bd = d; best = e; }
+      }
+      const s = this.saucer;
+      if (s && !s.dead && !(best && bd <= u.def.range)) {
+        const d = Math.abs(s.x - u.x) - s.hw - u.hw;
+        if (d <= u.def.range || !best) { bd = d; best = s; }
       }
     }
     return { t: best, d: bd };
@@ -561,7 +706,7 @@ export class Battle extends Base {
       if (u.lobCd <= 0 && t && d <= def.lob.range && d > def.range) {
         u.lobCd = def.lob.cd;
         u.atkT = 0.3;
-        this.shoot(u, t.x, def.lob.dmg * (1 + 0.05 * (this.levelId - 1)), def.lob.speed, {
+        this.shoot(u, t.x, def.lob.dmg * this.dmgMul, def.lob.speed, {
           range: def.lob.range, kind: 'raclette', big: true, y: u.y - 90,
         });
       }
@@ -586,7 +731,7 @@ export class Battle extends Base {
         else this.hurtWorkshop(u.dmg);
       }
     } else {
-      u.x -= def.speed * speedMul * dt;
+      u.x -= def.speed * speedMul * this.speedMul * dt;
       u.walk = Math.min(1, u.walk + dt * 6);
     }
     u.anim += dt * (0.5 + u.walk * 1.5);
@@ -619,6 +764,11 @@ export class Battle extends Base {
       const d = Math.abs(e.x - h.x) - e.hw - h.hw;
       if (d < td) { td = d; target = e; }
     }
+    const sc = this.saucer;
+    if (sc && !sc.dead && !(target && td <= def.ranged.range)) {
+      const d = Math.abs(sc.x - h.x) - sc.hw - h.hw;
+      if (d <= def.ranged.range || !target) { td = d; target = sc; }
+    }
     if (target && td <= def.ranged.range) {
       h.face = target.x >= h.x ? 1 : -1;
       if (td <= def.melee.range) {
@@ -628,8 +778,10 @@ export class Battle extends Base {
           h.atkKind = 'melee';
           const dmg = def.melee.dmg * this.heroDmgMul;
           this.hurt(target, dmg, { big: true });
-          for (const o of this.enemies.slice()) {
-            if (o !== target && !o.dead && Math.abs(o.x - target.x) < 60) this.hurt(o, dmg * 0.5);
+          if (!target.isSaucer) {
+            for (const o of this.enemies.slice()) {
+              if (o !== target && !o.dead && Math.abs(o.x - target.x) < 60) this.hurt(o, dmg * 0.5);
+            }
           }
           this.spark(target.x - h.face * target.hw, target.y - 40, ['#ffd86b', '#ffffff'], 6, 160, { shape: 'star' });
           this.emit('melee');
@@ -656,10 +808,11 @@ export class Battle extends Base {
     this.workshop.hit = Math.max(0, this.workshop.hit - dt);
     if (this.state !== 'playing') {
       this.endT += dt;
+      this.updateSaucer(dt);
       this.updateFx(dt);
       this.updateEffects(dt);
       this.updateProjs(dt);
-      if (this.state === 'won' && this.vfx && this.endT < 2.5 && Math.random() < 0.4) {
+      if (this.state === 'won' && this.vfx && this.endT < (this.winKind === 'saucer' ? 4 : 2.5) && Math.random() < 0.4) {
         this.spark(rnd(100, 850), rnd(60, 200), ['#ff595e', '#ffca3a', '#8ac926', '#1982c4', '#ff9be0'], 3, 90, { shape: 'confetti', grav: 120 });
       }
       return;
@@ -670,6 +823,7 @@ export class Battle extends Base {
 
     this.updateWaves(dt);
     this.updateHero(dt);
+    this.updateSaucer(dt);
     for (const a of this.allies.slice()) this.updateAlly(a, dt);
     for (const e of this.enemies.slice()) this.updateEnemy(e, dt);
     this.updateProjs(dt);
@@ -678,6 +832,7 @@ export class Battle extends Base {
     this.enemies = this.enemies.filter((e) => !e.dead);
     this.updateFx(dt);
 
+    if (this.state !== 'playing') return;
     if (this.workshop.hp <= 0) {
       this.state = 'lost';
       this.endT = 0;
@@ -690,6 +845,7 @@ export class Battle extends Base {
   }
 
   stars() {
+    if (this.winKind === 'saucer') return 3;
     const f = this.workshop.hp / this.workshop.max;
     return f >= 0.75 ? 3 : f >= 0.4 ? 2 : 1;
   }
@@ -698,9 +854,16 @@ export class Battle extends Base {
     const won = this.state === 'won';
     const stars = won ? this.stars() : 0;
     const base = this.coinsEarned;
+    const bySaucer = won && this.winKind === 'saucer';
     const bonus = won ? this.level.reward + stars * 15 : 0;
-    const coins = won ? base + bonus : Math.round(base * 0.4);
-    return { won, stars, kills: this.coinsEarned, coins, base, bonus };
+    const saucerBonus = bySaucer ? this.saucerBonus : 0;
+    const coins = won ? base + bonus + saucerBonus : this.consolationCoins();
+    return { won, stars, kills: this.coinsEarned, coins, base, bonus, saucerBonus, bySaucer };
+  }
+
+  consolationCoins() {
+    const share = this.waveIdx < 0 ? 0 : Math.min(1, (this.waveIdx + this.progress) / this.level.waves.length);
+    return Math.round(this.coinsEarned * 0.7 + this.level.reward * 0.35 * Math.max(share, this.progress));
   }
 }
 
@@ -708,6 +871,8 @@ export class GiftRun extends Base {
   constructor({ heroId = 'gaspard', upgrades = {}, vfx = true } = {}) {
     super(vfx);
     this.mode = 'bonus';
+    this.worldW = BONUS_W;
+    this.heroMaxX = BONUS_W - 60;
     this.workshop = { hp: 1, max: 1, hit: 0 };
     this.shake = 0;
     this.stormT = 0;
@@ -745,7 +910,7 @@ export class GiftRun extends Base {
     this.moveHero(h, dt, this.stun > 0 ? 0.25 : 1);
     if (this.stun === 0 && h.moveDir) h.face = h.moveDir;
     this.sleighX += 150 * dt;
-    if (this.sleighX > WORLD_W + 200) this.sleighX = -200;
+    if (this.sleighX > BONUS_W + 200) this.sleighX = -200;
 
     this.spawnT -= dt;
     if (this.spawnT <= 0) {
@@ -753,7 +918,7 @@ export class GiftRun extends Base {
       this.spawnT = lerp(0.75, 0.38, prog) * rnd(0.8, 1.2);
       const r = Math.random();
       const kind = r < 0.16 ? 'coal' : r < 0.3 ? 'gold' : 'gift';
-      const x = clamp(h.x + rnd(-300, 300), 50, WORLD_W - 50);
+      const x = clamp(h.x + rnd(-300, 300), 50, BONUS_W - 50);
       this.gifts.push({
         x, y: -30, vy: rnd(150, 240) + prog * 60, kind, rot: rnd(0, 6), vr: rnd(-3, 3),
         color: ['#e63946', '#2a9d8f', '#f4a261', '#4361ee', '#b5179e'][(Math.random() * 5) | 0],

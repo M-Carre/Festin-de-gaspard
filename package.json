@@ -9,7 +9,10 @@
     "build": "vite build",
     "preview": "vite preview --host 0.0.0.0",
     "sim": "node scripts/sim.mjs",
-    "test:e2e": "node tests/e2e.mjs"
+    "test:e2e": "node tests/e2e.mjs",
+    "test:logic": "node tests/logic.mjs",
+    "sim:campagne": "node scripts/sim.mjs campagne",
+    "sim:soucoupe": "node scripts/sim.mjs soucoupe"
   },
   "devDependencies": {
     "playwright": "^1.49.0",

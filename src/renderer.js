@@ -1,4 +1,6 @@
-import { WORLD_W, VIEW_H, WORKSHOP_EDGE } from './data.js';
+import {
+  WORLD_W, VIEW_H, WORKSHOP_EDGE, SAUCER_X, SAUCER_HW, SPAWN_X,
+} from './data.js';
 import {
   INK, DRAWERS, ell, poly, rr, drawPie, drawGiftBox, drawCoal, drawFeastTable, drawBaubleProj,
 } from './art.js';
@@ -22,11 +24,16 @@ export class Renderer {
     this.stars = Array.from({ length: 70 }, () => ({ x: r() * WORLD_W, y: r() * 200, s: 0.6 + r() * 1.6, p: r() * 6 }));
     this.snow = Array.from({ length: 110 }, () => ({ x: r() * WORLD_W, y: r() * VIEW_H, z: 0.4 + r() * 1.2, p: r() * 6 }));
     this.trees = [];
-    for (let i = 0; i < 16; i++) this.trees.push({ x: 230 + i * 48 + r() * 30, h: 90 + r() * 70, layer: 0, hue: r() });
-    for (let i = 0; i < 10; i++) this.trees.push({ x: 200 + i * 80 + r() * 40, h: 130 + r() * 60, layer: 1, hue: r() });
-    this.hills = Array.from({ length: 14 }, (_, i) => ({ x: i * 90 - 60, h: 40 + r() * 60 }));
+    for (let i = 0; i < 27; i++) this.trees.push({ x: 230 + i * 48 + r() * 30, h: 90 + r() * 70, layer: 0, hue: r() });
+    for (let i = 0; i < 17; i++) this.trees.push({ x: 200 + i * 80 + r() * 40, h: 130 + r() * 60, layer: 1, hue: r() });
+    this.hills = Array.from({ length: 19 }, (_, i) => ({ x: i * 90 - 60, h: 40 + r() * 60 }));
     this.time = 0;
     this.shakeX = 0;
+    this.manualCam = 0;
+    this.manualT = 0;
+    this.dragging = false;
+    this.hot = { left: null, right: null };
+    this.smoke = Array.from({ length: 14 }, () => ({ p: r(), dx: (r() - 0.5) * 40, s: 0.6 + r() }));
   }
 
   resize(viewW, cssW, cssH) {
@@ -37,12 +44,42 @@ export class Renderer {
     this.cv.style.width = `${cssW}px`;
     this.cv.style.height = `${cssH}px`;
     this.scale = this.cv.width / viewW;
+    this.cssScale = cssW / viewW;
+  }
+
+  get maxCam() {
+    return Math.max(0, (this.worldW || WORLD_W) - this.viewW);
+  }
+
+  get manual() {
+    return this.manualT > 0;
+  }
+
+  panTo(worldX, hold = 5) {
+    this.manualCam = Math.max(0, Math.min(this.maxCam, worldX - this.viewW / 2));
+    this.manualT = hold;
+  }
+
+  panBy(dx, hold = 5) {
+    this.manualCam = Math.max(0, Math.min(this.maxCam, (this.manual ? this.manualCam : this.cam) + dx));
+    this.manualT = hold;
+  }
+
+  recenter() {
+    this.manualT = 0;
   }
 
   updateCamera(game, dt, snap = false) {
-    const target = Math.max(0, Math.min(WORLD_W - this.viewW, game.hero.x - this.viewW * 0.38));
-    this.cam = snap ? target : this.cam + (target - this.cam) * Math.min(1, dt * 5);
-    if (this.viewW >= WORLD_W) this.cam = 0;
+    this.worldW = game.worldW || WORLD_W;
+    if (snap) { this.manualT = 0; this.dragging = false; }
+    const max = this.maxCam;
+    if (this.manualT > 0 && !this.dragging) this.manualT -= dt;
+    let target = Math.max(0, Math.min(max, game.hero.x - this.viewW * 0.38));
+    if (this.manualT > 0) target = this.manualCam;
+    if (snap || this.dragging) this.cam = target;
+    else this.cam += (target - this.cam) * Math.min(1, dt * (this.manualT > 0 ? 9 : 5));
+    this.cam = Math.max(0, Math.min(max, this.cam));
+    if (this.viewW >= this.worldW) this.cam = 0;
   }
 
   draw(game, dt) {
@@ -62,13 +99,17 @@ export class Renderer {
     c.translate(-cam, 0);
     this.drawGround(c, t);
     this.drawWorkshop(c, game, t);
-    this.drawPortal(c, game, t);
+    if (game.saucer) this.drawSaucer(c, game, t);
+    else this.drawPortal(c, game, t);
     this.drawWorld(c, game, t);
     c.restore();
     this.drawSnow(c, dt, cam, 1);
     this.drawForeground(c, cam);
     c.restore();
     this.drawStorm(c, game, t);
+    this.drawFlash(c, game);
+    this.drawIndicators(c, game, t);
+    if (this.radar && game.mode === 'battle') this.drawRadar(game, t);
   }
 
   // ------------------------------------------------------------ décor
@@ -121,10 +162,10 @@ export class Renderer {
     c.translate(-cam * 0.2, 0);
     c.fillStyle = '#9fb6e6';
     c.beginPath(); c.moveTo(-100, 330);
-    for (const [x, h] of [[0, 120], [120, 70], [260, 150], [420, 80], [560, 170], [720, 90], [860, 140], [1020, 80]]) c.lineTo(x, 330 - h);
-    c.lineTo(1120, 330); c.closePath(); c.fill();
+    for (const [x, h] of [[0, 120], [120, 70], [260, 150], [420, 80], [560, 170], [720, 90], [860, 140], [1020, 80], [1180, 150], [1320, 90]]) c.lineTo(x, 330 - h);
+    c.lineTo(1420, 330); c.closePath(); c.fill();
     c.fillStyle = '#eaf3ff';
-    for (const [x, h] of [[0, 120], [260, 150], [560, 170], [860, 140]]) {
+    for (const [x, h] of [[0, 120], [260, 150], [560, 170], [860, 140], [1180, 150]]) {
       c.beginPath(); c.moveTo(x - 32, 330 - h + 48); c.lineTo(x, 330 - h); c.lineTo(x + 32, 330 - h + 48); c.lineTo(x + 14, 330 - h + 40); c.lineTo(x, 330 - h + 52); c.lineTo(x - 14, 330 - h + 40); c.closePath(); c.fill();
     }
     c.restore();
@@ -133,7 +174,7 @@ export class Renderer {
     c.fillStyle = '#d4e3f7';
     c.beginPath(); c.moveTo(-60, 360);
     for (const h of this.hills) { c.quadraticCurveTo(h.x + 45, 360 - h.h, h.x + 90, 360); }
-    c.lineTo(1400, 380); c.lineTo(-60, 380); c.closePath(); c.fill();
+    c.lineTo(1800, 380); c.lineTo(-60, 380); c.closePath(); c.fill();
     c.restore();
     for (const layer of [0, 1]) {
       c.save();
@@ -189,7 +230,9 @@ export class Renderer {
     }
     // bonhomme de neige, cadeaux, poteaux de sucre d'orge
     this.drawSnowman(c, 352, 388);
-    for (let i = 0; i < 6; i++) this.drawCandyPost(c, 290 + i * 118, 452, i % 2);
+    this.drawSnowman(c, 790, 392);
+    this.drawSnowman(c, 1120, 388);
+    for (let i = 0; i < 10; i++) this.drawCandyPost(c, 290 + i * 118, 452, i % 2);
   }
 
   drawSnowman(c, x, y) {
@@ -271,6 +314,285 @@ export class Renderer {
     c.restore();
     // barre de PV
     this.hpBar(c, 6, by - 242, 128, 12, w.hp / w.max, '#ff6b6b');
+  }
+
+  // ------------------------------------------------------------ soucoupe-mère
+
+  drawSpawnGate(c, t) {
+    const x = SPAWN_X + 4;
+    const pulse = 0.6 + 0.4 * Math.sin(t * 3);
+    const bg = c.createRadialGradient(x, 428, 4, x, 428, 70);
+    bg.addColorStop(0, `rgba(160,255,190,${0.55 * pulse})`); bg.addColorStop(1, 'rgba(160,255,190,0)');
+    c.fillStyle = bg; c.fillRect(x - 80, 360, 160, 100);
+    c.save(); c.translate(x, 428); c.scale(1, 0.3);
+    c.strokeStyle = `rgba(190,255,215,${0.5 + 0.3 * pulse})`; c.lineWidth = 5;
+    c.beginPath(); c.arc(0, 0, 40 + Math.sin(t * 4) * 3, 0, TAU); c.stroke();
+    c.beginPath(); c.arc(0, 0, 24, t, t + 4); c.stroke();
+    c.restore();
+  }
+
+  drawSaucer(c, game, t) {
+    const s = game.saucer;
+    const gy = s.y;
+    const ratio = Math.max(0, s.hp / s.max);
+    if (s.gone) {
+      for (const p of this.smoke) {
+        const k = (t * 0.25 * p.s + p.p) % 1;
+        c.globalAlpha = (1 - k) * 0.45;
+        ell(c, s.x + p.dx * (0.5 + k), gy - 10 - k * 120, 12 + k * 26, 10 + k * 18, '#6c7589', null);
+      }
+      c.globalAlpha = 1;
+      return;
+    }
+    const dying = s.dead;
+    const jolt = dying ? (Math.random() - 0.5) * 7 : s.hit > 0 ? (Math.random() - 0.5) * 3.2 : 0;
+    const hover = dying ? Math.min(s.explT, 1.5) * 5 : Math.sin(t * 2) * 3;
+    if (!dying) this.drawSpawnGate(c, t);
+
+    const k = SAUCER_HW / 62;
+    c.save();
+    c.translate(s.x + jolt, hover + gy);
+    c.scale(k, k);
+    c.translate(0, -gy);
+    const beam = c.createLinearGradient(0, gy - 70, 0, gy);
+    beam.addColorStop(0, 'rgba(170,255,200,.28)'); beam.addColorStop(1, 'rgba(170,255,200,0)');
+    c.fillStyle = beam;
+    c.beginPath(); c.moveTo(-26, gy - 66); c.lineTo(26, gy - 66); c.lineTo(52, gy); c.lineTo(-52, gy); c.closePath(); c.fill();
+    c.lineCap = 'round';
+    for (const dx of [-46, 0, 46]) {
+      c.beginPath(); c.moveTo(dx * 0.6, gy - 64); c.lineTo(dx * 1.05, gy - 3);
+      c.lineWidth = 9; c.strokeStyle = INK; c.stroke();
+      c.lineWidth = 5; c.strokeStyle = '#8b94a8'; c.stroke();
+      ell(c, dx * 1.05, gy - 2, 11, 4.5, '#6c7589', INK, 2);
+    }
+    ell(c, 0, gy - 100, 28, 27, 'rgba(130,240,205,.9)', INK, 3);
+    ell(c, 0, gy - 98, 9, 10, '#8aff9a', INK, 1.6);
+    ell(c, -3, gy - 100, 1.8, 2.4, INK, null); ell(c, 3, gy - 100, 1.8, 2.4, INK, null);
+    ell(c, -10, gy - 112, 7, 4, 'rgba(255,255,255,.7)', null);
+    ell(c, 0, gy - 68, 46, 15, '#6c7589', INK, 3);
+    ell(c, 0, gy - 80, 62, 20, '#9aa5b8', INK, 3.2);
+    ell(c, 0, gy - 85, 54, 11, '#c3cad8', null);
+    for (let i = -3; i <= 3; i++) {
+      const lx = i * 16;
+      const ly = gy - 72 + (1 - Math.abs(lx) / 62) * 6;
+      c.globalAlpha = 0.55 + 0.45 * Math.sin(t * 6 + i * 1.4);
+      ell(c, lx, ly, 3.6, 3.6, ['#ff595e', '#ffca3a', '#6be7ff'][(i + 3) % 3], null);
+    }
+    c.globalAlpha = 1;
+    c.beginPath(); c.moveTo(0, gy - 126); c.lineTo(0, gy - 142); c.lineWidth = 3; c.strokeStyle = INK; c.stroke();
+    ell(c, 0, gy - 145, 4.5, 4.5, Math.sin(t * 8) > 0 ? '#ff595e' : '#7a1f26', INK, 1.5);
+
+    if (ratio < 0.7) {
+      c.strokeStyle = 'rgba(40,30,50,.85)'; c.lineWidth = 2; c.lineJoin = 'round';
+      c.beginPath(); c.moveTo(-34, gy - 90); c.lineTo(-26, gy - 82); c.lineTo(-32, gy - 76); c.lineTo(-22, gy - 70); c.stroke();
+      if (ratio < 0.4) {
+        c.beginPath(); c.moveTo(22, gy - 92); c.lineTo(30, gy - 84); c.lineTo(24, gy - 78); c.lineTo(34, gy - 70); c.stroke();
+        c.beginPath(); c.moveTo(-8, gy - 96); c.lineTo(-2, gy - 88); c.lineTo(-10, gy - 82); c.stroke();
+      }
+    }
+    if (ratio < 0.5 || dying) {
+      const n = dying ? 9 : ratio < 0.25 ? 6 : 3;
+      for (let i = 0; i < n; i++) {
+        const k = (t * 0.9 + i / n) % 1;
+        const fx = -44 + ((i * 37) % 88);
+        c.globalAlpha = (1 - k) * (dying ? 0.8 : 0.6);
+        ell(c, fx + Math.sin(t * 3 + i) * 5, gy - 88 - k * 70, 6 + k * 16, 6 + k * 14, ratio < 0.25 || dying ? '#3b3b4a' : '#6c7589', null);
+      }
+      c.globalAlpha = 1;
+    }
+    if (ratio < 0.3 || dying) {
+      for (let i = 0; i < 4; i++) {
+        const fx = -40 + i * 26;
+        const fh = 12 + 8 * Math.abs(Math.sin(t * 9 + i * 2));
+        poly(c, [[fx - 6, gy - 84], [fx, gy - 84 - fh], [fx + 6, gy - 84]], i % 2 ? '#ffca3a' : '#ff7a3d', null);
+      }
+    }
+    if (s.hit > 0 || (dying && Math.floor(t * 18) % 2)) {
+      c.globalAlpha = dying ? 0.5 : (s.hit / 0.14) * 0.5;
+      ell(c, 0, gy - 82, 62, 21, '#ffffff', null);
+      ell(c, 0, gy - 100, 27, 26, '#ffffff', null);
+      c.globalAlpha = 1;
+    }
+    c.restore();
+
+    if (dying) return;
+    const recent = game.t - s.lastHit < 5;
+    const bw = 150;
+    const bx = s.x - bw / 2;
+    const by = gy - 188 * k + 12;
+    c.globalAlpha = recent || ratio < 1 ? 1 : 0.5;
+    this.hpBar(c, bx, by, bw, 12, ratio, '#7dff9a');
+    c.font = '900 13px ui-rounded, "Trebuchet MS", system-ui, sans-serif';
+    c.textAlign = 'center'; c.textBaseline = 'alphabetic';
+    c.lineWidth = 3.5; c.strokeStyle = 'rgba(20,14,40,.9)'; c.lineJoin = 'round';
+    const label = `Soucoupe-Mère ${Math.max(1, Math.ceil(ratio * 100))} %`;
+    c.strokeText(label, s.x, by - 4);
+    c.fillStyle = '#ffe9b8'; c.fillText(label, s.x, by - 4);
+    c.globalAlpha = 1;
+  }
+
+  drawFlash(c, game) {
+    const s = game.saucer;
+    if (!s || !s.gone) return;
+    const k = s.explT - 1.5;
+    if (k < 0 || k > 0.6) return;
+    c.fillStyle = `rgba(255,250,230,${(1 - k / 0.6) * 0.85})`;
+    c.fillRect(0, 0, this.viewW, VIEW_H);
+  }
+
+  drawZap(c, e) {
+    const p = e.t / e.dur;
+    const dx = e.x1 - e.x0;
+    const dy = e.y1 - e.y0;
+    const n = 7;
+    for (const [w, col] of [[7, 'rgba(120,255,170,.5)'], [2.5, '#f2fff6']]) {
+      c.globalAlpha = 1 - p;
+      c.strokeStyle = col; c.lineWidth = w; c.lineJoin = 'round'; c.lineCap = 'round';
+      c.beginPath(); c.moveTo(e.x0, e.y0);
+      for (let i = 1; i < n; i++) {
+        const f = i / n;
+        c.lineTo(e.x0 + dx * f + Math.sin(e.t * 90 + i * 5) * 9, e.y0 + dy * f + Math.cos(e.t * 80 + i * 3) * 9);
+      }
+      c.lineTo(e.x1, e.y1); c.stroke();
+    }
+    c.globalAlpha = 1;
+    ell(c, e.x1, e.y1, 16 * (1 - p) + 6, 16 * (1 - p) + 6, 'rgba(190,255,215,.6)', null);
+  }
+
+  // ------------------------------------------------------------ repères hors écran
+
+  pill(c, x, y, text, color, alpha, dir) {
+    const fs = Math.max(15, 13.5 / (this.cssScale || 1));
+    c.font = `900 ${fs}px ui-rounded, "Trebuchet MS", system-ui, sans-serif`;
+    const tw = c.measureText(text).width;
+    const ah = fs * 1.15;
+    const w = tw + ah + fs * 0.9;
+    const h = fs * 1.9;
+    const x0 = dir < 0 ? x : x - w;
+    c.globalAlpha = alpha;
+    rr(c, x0, y - h / 2, w, h, h / 2, color, INK, 2);
+    c.fillStyle = '#fff';
+    c.beginPath();
+    if (dir < 0) {
+      const ax = x0 + fs * 0.6;
+      c.moveTo(ax + ah * 0.55, y - ah * 0.5); c.lineTo(ax, y); c.lineTo(ax + ah * 0.55, y + ah * 0.5);
+    } else {
+      const ax = x0 + w - fs * 0.6;
+      c.moveTo(ax - ah * 0.55, y - ah * 0.5); c.lineTo(ax, y); c.lineTo(ax - ah * 0.55, y + ah * 0.5);
+    }
+    c.closePath(); c.fill();
+    c.textAlign = 'center'; c.textBaseline = 'middle';
+    c.lineWidth = 3; c.strokeStyle = 'rgba(20,14,40,.85)'; c.lineJoin = 'round';
+    const tx = dir < 0 ? x0 + w / 2 + ah * 0.5 : x0 + w / 2 - ah * 0.5;
+    c.strokeText(text, tx, y + 1);
+    c.fillStyle = '#fff'; c.fillText(text, tx, y + 1);
+    c.globalAlpha = 1;
+    const pad = 12 / (this.cssScale || 1);
+    return { x: x0 - pad, y: y - h / 2 - pad, w: w + pad * 2, h: h + pad * 2 };
+  }
+
+  drawIndicators(c, game, t) {
+    this.hot.left = null;
+    this.hot.right = null;
+    if (game.mode !== 'battle' || this.viewW >= game.worldW) return;
+    const cam = this.cam;
+    const vw = this.viewW;
+    let behind = 0;
+    let ahead = 0;
+    for (const e of game.enemies) {
+      if (e.x < cam + 10) behind++;
+      else if (e.x > cam + vw - 10) ahead++;
+    }
+    const y = 262;
+    const pulse = 0.75 + 0.25 * Math.sin(t * 8);
+    if (cam > 60) {
+      const hurt = game.workshop.hit > 0;
+      const danger = behind > 0 || hurt;
+      const label = behind > 0 ? `Atelier : ${behind} alien${behind > 1 ? 's' : ''} !` : hurt ? 'Atelier touché !' : 'Atelier';
+      this.hot.left = this.pill(c, 6, y, label, danger ? '#d6322f' : 'rgba(44,68,145,.9)', danger ? pulse : 0.6, -1);
+    }
+    const s = game.saucer;
+    if (cam + vw < SAUCER_X + SAUCER_HW - 30) {
+      let label = 'Soucoupe';
+      if (s && !s.dead && s.hp < s.max) label = `Soucoupe ${Math.max(1, Math.ceil((s.hp / s.max) * 100))} %`;
+      if (ahead > 0) label = `${ahead} alien${ahead > 1 ? 's' : ''}`;
+      const warm = ahead > 0;
+      this.hot.right = this.pill(c, vw - 6, y, label, warm ? '#d97a1d' : 'rgba(44,68,145,.9)', warm ? 0.95 : 0.6, 1);
+    }
+  }
+
+  // ------------------------------------------------------------ radar (carte du champ de bataille)
+
+  setRadar(canvas) {
+    this.radar = canvas;
+    this.radarCtx = canvas.getContext('2d');
+    this.radarW = 0;
+    this.radarH = 0;
+  }
+
+  radarX(worldX) {
+    const pad = 16;
+    return pad + (worldX / (this.worldW || WORLD_W)) * (this.radarW - pad * 2);
+  }
+
+  radarToWorld(px) {
+    const pad = 16;
+    return ((px - pad) / (this.radarW - pad * 2)) * (this.worldW || WORLD_W);
+  }
+
+  drawRadar(game, t) {
+    const cv = this.radar;
+    if (!cv) return;
+    const w = cv.clientWidth;
+    const h = cv.clientHeight;
+    if (!w || !h) return;
+    const dpr = Math.min(2, window.devicePixelRatio || 1);
+    if (cv.width !== Math.round(w * dpr) || cv.height !== Math.round(h * dpr)) {
+      cv.width = Math.round(w * dpr);
+      cv.height = Math.round(h * dpr);
+    }
+    this.radarW = w;
+    this.radarH = h;
+    const c = this.radarCtx;
+    c.setTransform(dpr, 0, 0, dpr, 0, 0);
+    c.clearRect(0, 0, w, h);
+    const cy = h / 2;
+    const danger = game.enemies.some((e) => e.x < 330);
+    rr(c, 1, 1, w - 2, h - 2, (h - 2) / 2, 'rgba(10,16,44,.78)', danger && Math.sin(t * 8) > 0 ? '#ff6b6b' : 'rgba(255,255,255,.4)', 2);
+    c.strokeStyle = 'rgba(255,255,255,.18)'; c.lineWidth = 2;
+    c.beginPath(); c.moveTo(this.radarX(0), cy + 6); c.lineTo(this.radarX(this.worldW), cy + 6); c.stroke();
+    const x0 = this.radarX(this.cam);
+    const x1 = this.radarX(this.cam + this.viewW);
+    rr(c, x0, 3, Math.max(6, x1 - x0), h - 6, 5, 'rgba(255,255,255,.16)', '#fff', 1.5);
+    const hx = this.radarX(60);
+    const wf = game.workshop.hp / game.workshop.max;
+    c.fillStyle = wf < 0.35 ? '#ff6b6b' : '#ffcf8a';
+    c.beginPath(); c.moveTo(hx - 8, cy + 2); c.lineTo(hx, cy - 7); c.lineTo(hx + 8, cy + 2); c.closePath(); c.fill();
+    c.fillStyle = '#a5612f'; c.fillRect(hx - 6, cy + 1, 12, 7);
+    const s = game.saucer;
+    if (s && !s.gone) {
+      const sx = this.radarX(s.x);
+      const sr = Math.max(0, s.hp / s.max);
+      c.fillStyle = s.dead ? '#ff9e5b' : sr < 0.35 ? '#ff6b6b' : '#9aa5b8';
+      c.beginPath(); c.ellipse(sx, cy + 2, 10, 4.5, 0, 0, TAU); c.fill();
+      c.fillStyle = '#7ef0c4';
+      c.beginPath(); c.ellipse(sx, cy - 2, 5, 4.5, 0, Math.PI, 0); c.fill();
+    }
+    for (const a of game.allies) {
+      c.fillStyle = '#8fd3ff';
+      const r = a.hw > 20 ? 3.2 : 2.2;
+      c.beginPath(); c.arc(this.radarX(a.x), cy + 6, r, 0, TAU); c.fill();
+    }
+    for (const e of game.enemies) {
+      const big = e.def.hw > 20;
+      c.fillStyle = big ? '#ffb347' : '#ff6b6b';
+      const r = big ? 3.6 : 2.3;
+      c.fillRect(this.radarX(e.x) - r, cy + 6 - r, r * 2, r * 2);
+    }
+    const hero = game.hero;
+    c.fillStyle = hero.dead ? '#888' : '#ffd23f';
+    c.strokeStyle = '#3a2216'; c.lineWidth = 1.5;
+    c.beginPath(); c.arc(this.radarX(hero.x), cy + 6, 4.2, 0, TAU); c.fill(); c.stroke();
   }
 
   drawPortal(c, game, t) {
@@ -389,6 +711,8 @@ export class Renderer {
         const y = -40 + (e.y - -40) * p * p;
         c.globalAlpha = 0.2 + 0.2 * p; ell(c, e.x, e.y, 22 * p, 6 * p, '#000', null); c.globalAlpha = 1;
         c.save(); c.translate(e.x, y); c.rotate(Math.sin(e.t * 9) * 0.3); drawGiftBox(c, e.color, 1.3); c.restore();
+      } else if (e.type === 'zap') {
+        this.drawZap(c, e);
       } else if (e.type === 'ring') {
         const p = e.t / e.dur;
         c.globalAlpha = 1 - p; c.strokeStyle = e.color; c.lineWidth = 6 * (1 - p) + 1;

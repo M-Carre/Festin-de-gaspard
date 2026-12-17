@@ -25,7 +25,11 @@
             <button id="btn-pause" class="round-btn" aria-label="Pause" type="button">
               <svg viewBox="0 0 24 24"><rect x="6" y="5" width="4" height="14" rx="1.5"/><rect x="14" y="5" width="4" height="14" rx="1.5"/></svg>
             </button>
-            <button id="btn-mute" class="round-btn" aria-label="Couper le son" type="button">
+            <button id="btn-music" class="round-btn" aria-label="Couper la musique" aria-pressed="false" title="Musique (M)" type="button">
+              <svg viewBox="0 0 24 24" class="ico-on"><path d="M9 4v11.1A3.5 3.5 0 1 0 11 18V8.4l8-1.7V13a3.5 3.5 0 1 0 2 3.2V3L9 5.6V4z"/></svg>
+              <svg viewBox="0 0 24 24" class="ico-off"><path d="M8 5v10a3.5 3.5 0 1 0 2 3.2V8.2l7-1.5V12a3.5 3.5 0 1 0 2 3.2V3L8 5z"/><path d="M3 3l18 18" fill="none" stroke="#c1121f" stroke-width="2.6" stroke-linecap="round"/></svg>
+            </button>
+            <button id="btn-mute" class="round-btn" aria-label="Couper les effets sonores" aria-pressed="false" title="Effets sonores (S)" type="button">
               <svg viewBox="0 0 24 24" class="ico-on"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path d="M16 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
               <svg viewBox="0 0 24 24" class="ico-off"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path d="M16 9l5 6M21 9l-5 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
             </button>
@@ -49,7 +53,13 @@
           </div>
         </header>
 
-        <div id="stage"><canvas id="cv" aria-label="Zone de jeu"></canvas></div>
+        <div id="stage">
+          <canvas id="cv" aria-label="Zone de jeu : glisse pour explorer le terrain"></canvas>
+          <div id="nav">
+            <canvas id="radar" aria-label="Carte du champ de bataille : touche pour regarder ailleurs"></canvas>
+            <button id="btn-recenter" class="recenter hidden" type="button">Revenir au héros</button>
+          </div>
+        </div>
 
         <footer id="controls">
           <div class="pad pad-move">

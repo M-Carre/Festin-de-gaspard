@@ -1,70 +1,50 @@
-// Simulation sans interface pour vérifier l'équilibrage : un joueur « robot » affronte chaque niveau.
-import { Battle } from '../src/engine.js';
-import { LEVELS, UPGRADES, upgradeCost } from '../src/data.js';
+// Simulation sans interface de l'équilibrage (« npm run sim »).
+//   node scripts/sim.mjs               tableau : niveaux x niveaux d'amélioration (robot expert)
+//   node scripts/sim.mjs campagne      campagne complète avec achats réalistes
+//   node scripts/sim.mjs soucoupe      poussée vers la soucoupe-mère
+import { LEVELS } from '../src/data.js';
+import {
+  seedRandom, uniformUpgrades, playLevel, campaign,
+} from './simlib.mjs';
 
-function playLevel(levelId, upgrades, heroId = 'gaspard', skill = 1, casual = false) {
-  const b = new Battle({ levelId, heroId, upgrades, vfx: false });
-  const dt = 1 / 60;
-  let frames = 0;
-  const reaction = Math.round(18 / skill);
-  while (b.state === 'playing' && frames < 60 * 600) {
-    frames++;
-    if (frames % reaction === 0) bot(b, casual);
-    b.update(dt);
+const mode = process.argv[2] || 'tableau';
+const RUNS = Number(process.env.RUNS || 4);
+
+function cell(levelId, up, style) {
+  let wins = 0; let saucer = 0; let hp = 0; let time = 0; let sdmg = 0;
+  for (let k = 0; k < RUNS; k++) {
+    seedRandom(1000 * levelId + 17 * k + 3);
+    const { b, time: t } = playLevel(levelId, up, { style });
+    if (b.state === 'won') wins++;
+    if (b.winKind === 'saucer') saucer++;
+    hp += b.workshop.hp / b.workshop.max;
+    sdmg += 1 - b.saucer.hp / b.saucer.max;
+    time += t;
   }
-  return { b, time: frames * dt };
+  return `${wins}/${RUNS}${saucer ? `(S${saucer})` : ''} ${Math.round((hp / RUNS) * 100)}% ${Math.round(time / RUNS)}s sc-${Math.round((sdmg / RUNS) * 100)}%`;
 }
 
-function bot(b, casual = false) {
-  const foes = b.enemies;
-  const h = b.hero;
-  const front = foes.reduce((m, e) => Math.min(m, e.x), 999);
-  b.input.left = false;
-  b.input.right = false;
-  if (foes.length) {
-    const want = Math.min(front - 170, 520);
-    if (h.x < want - 10) b.input.right = true;
-    else if (h.x > want + 10) b.input.left = true;
-  } else if (h.x > 230) b.input.left = true;
-
-  const nearBig = foes.filter((e) => e.x < 700);
-  const tanks = foes.filter((e) => e.id === 'chou' || e.id === 'boss').length;
-  if (!casual && foes.length) {
-    const count = (id) => b.allies.filter((a) => a.id === id).length;
-    if (count('renne') < 2 && tanks) b.summon('renne');
-    if (count('cochon') < 1 && b.allies.length >= 3) b.summon('cochon');
-    if (count('canard') < 4) b.summon('canard');
-    b.summon('lutin');
-    if (b.biscuits > 150) { b.summon('renne'); b.summon('cochon'); }
-  }
-  if (casual) {
-    if (foes.length && Math.random() < 0.5) b.summon(Math.random() < 0.6 ? 'lutin' : 'canard');
-    if (nearBig.length >= 6 && Math.random() < 0.2) b.useSpecial(0);
-    return;
-  }
-  if (nearBig.length >= 4) b.useSpecial(0);
-  if (nearBig.length >= 6 || tanks) b.useSpecial(1);
-  if (nearBig.length >= 8 || foes.some((e) => e.id === 'boss')) b.useSpecial(2);
-}
-
-function ups(n) {
-  const up = {};
-  for (const u of UPGRADES) up[u.id] = Math.min(u.max, n);
-  return up;
-}
-
-const mode = process.argv[2] || 'all';
-const casual = process.argv[3] === 'casual';
-const configs = mode === 'all' ? [0, 1, 2, 3] : [Number(mode)];
-for (const n of configs) {
-  const row = [];
-  for (const lv of LEVELS) {
-    const wins = [];
-    for (let k = 0; k < 3; k++) {
-      const { b, time } = playLevel(lv.id, ups(n), 'gaspard', casual ? 0.35 : 1, casual);
-      wins.push(`${b.state === 'won' ? 'V' : 'D'}${Math.round(b.workshop.hp / b.workshop.max * 100)}%/${Math.round(time)}s`);
+if (mode === 'tableau' || mode === 'soucoupe') {
+  const styles = mode === 'soucoupe' ? ['poussee'] : [process.argv[3] || 'defense'];
+  const ups = mode === 'soucoupe' ? [0, 2, 4, 6] : [0, 1, 2, 3, 4, 5, 6];
+  console.log(`${RUNS} parties par case. Format : victoires/parties(S = soucoupe détruite) PV atelier moyens, durée.`);
+  for (const style of styles) {
+    for (const n of ups) {
+      const up = uniformUpgrades(n);
+      const row = LEVELS.map((lv) => `N${lv.id}:${cell(lv.id, up, style)}`).join('  ');
+      console.log(`${style.padEnd(11)} amél. niv.${n}  ${row}`);
     }
-    row.push(`N${lv.id}:${wins.join(',')}`);
   }
-  console.log(`${casual ? 'occasionnel' : 'expert'} améliorations niv.${n}  ${row.join('  ')}`);
+} else if (mode === 'campagne') {
+  const style = process.argv[3] || 'defense';
+  const N = Number(process.env.CAMPAGNES || 5);
+  const tot = [];
+  for (let k = 0; k < N; k++) {
+    seedRandom(77 + k * 131);
+    const r = campaign({ style });
+    const per = {};
+    for (const row of r.rows) per[row.level] = row.try;
+    tot.push(per);
+    console.log(`campagne ${k + 1} (${style}) : ${r.reached > LEVELS.length ? 'terminée' : `bloquée au niveau ${r.reached}`}, essais par niveau : ${Object.entries(per).map(([l, t]) => `N${l}=${t}`).join(' ')}`);
+  }
 }

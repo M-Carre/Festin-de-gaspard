@@ -238,12 +238,152 @@ async function mobileSuite(label, deviceName, orientation) {
   await browser.close();
 }
 
+
+async function featuresSuite(label, browserType, contextOptions, touch = false) {
+  console.log(`\n== ${label} : soucoupe, terrain, caméra et musique ==`);
+  const browser = await browserType.launch();
+  const errors = [];
+  const video = process.env.VIDEO_DIR && label === 'Chromium ordinateur';
+  const { ctx, page } = await newPage(browser, video ? { ...contextOptions, recordVideo: { dir: process.env.VIDEO_DIR, size: contextOptions.viewport } } : contextOptions, errors);
+  if (video) {
+    await page.addInitScript(() => {
+      addEventListener('DOMContentLoaded', () => {
+        const d = document.createElement('div');
+        d.style.cssText = 'position:fixed;width:18px;height:18px;border-radius:50%;background:rgba(255,40,40,.7);border:2px solid #fff;pointer-events:none;z-index:99999;transform:translate(-50%,-50%);left:-50px;top:-50px';
+        document.body.appendChild(d);
+        addEventListener('mousemove', (e) => { d.style.left = `${e.clientX}px`; d.style.top = `${e.clientY}px`; }, true);
+      });
+    });
+  }
+  await page.addInitScript((key) => {
+    if (!localStorage.getItem(key)) localStorage.setItem(key, JSON.stringify({ unlocked: 6, coins: 500 }));
+  }, SAVE_KEY);
+  await page.goto(`${BASE}/?vitesse=8`);
+  const press = (sel) => (touch ? page.locator(sel).tap() : page.locator(sel).click());
+  const audio = (expr) => page.evaluate(`(() => { const a = window.__festin.audio; return ${expr}; })()`);
+  const cdp = touch ? await ctx.newCDPSession(page) : null;
+
+  // --- déverrouillage audio au premier geste (iOS : il faut un toucher)
+  check(await audio('a.audioState().ctx') === 'absent', 'aucun son créé avant le premier geste');
+  await press('[data-go=levels]');
+  // Firefox sous Linux sans carte son (CI) ne démarre jamais un AudioContext, même après un geste.
+  const canRun = await waitFor(page, 'window.__festin.audio.audioState().ctx === "running"', 5000);
+  if (!canRun && browserType === firefox) console.log('  info  Firefox sans périphérique audio : lecture réelle impossible ici, on vérifie le rendu hors ligne et l\'absence d\'erreur');
+  const live = canRun || browserType !== firefox;
+  if (live) {
+    check(canRun, 'le premier toucher/clic réveille le moteur audio (contexte « running »)');
+    check(await waitFor(page, 'window.__festin.audio.musicStatus().playing === "menu" && window.__festin.audio.musicStatus().notes > 0', 6000), 'la musique du menu démarre et joue des notes');
+  }
+  await press('[data-go=menu]');
+
+  // --- moteur musical : chaque morceau est rendu hors ligne sans exception
+  const names = await audio('a.trackNames()');
+  check(names.tracks.length === 4 && names.jingles.length === 2, `4 musiques et 2 jingles disponibles (${names.tracks.join(', ')} / ${names.jingles.join(', ')})`);
+  for (const n of [...names.tracks, ...names.jingles]) {
+    const r = await page.evaluate((nm) => window.__festin.audio.renderOffline(nm, 6), n);
+    check(r.peak > 0.02 && r.peak < 3 && r.nonFinite === 0 && r.events > 8, `rendu hors ligne « ${n} » : pic ${r.peak.toFixed(2)}, ${r.events} sons, ${r.bpm} pulsations/min`);
+  }
+
+  // --- boutons musique / effets dans le menu
+  const isPlaying = (n) => (live ? waitFor(page, `window.__festin.audio.musicStatus().playing === ${JSON.stringify(n)}`, 4000) : Promise.resolve(true));
+  await press('[data-act=music]');
+  check((await page.locator('[data-act=music]').innerText()).includes('coupée') && await audio('a.musicStatus().playing') === null && await audio('a.isMusicMuted()'), 'menu : « Musique : coupée » arrête la musique');
+  await press('[data-act=music]');
+  check(await isPlaying('menu') && !(await audio('a.isMusicMuted()')), 'menu : « Musique : activée » la relance');
+  await press('[data-act=mute]');
+  check((await page.locator('[data-act=mute]').innerText()).includes('coupés') && await isPlaying('menu'), 'menu : couper les effets garde la musique');
+  await press('[data-act=mute]');
+
+  // --- combat : champ de bataille agrandi + musique de combat
+  await press('[data-go=levels]');
+  await press('[data-level="1"]');
+  check(await waitFor(page, 'window.__festin.game && window.__festin.game.state === "playing"'), 'le niveau 1 se lance');
+  check(await game(page, 'g.worldW') >= 1380, `le terrain fait ${await game(page, 'g.worldW')} px de large (960 avant)`);
+  check(await isPlaying('battle'), 'la musique de combat se lance');
+
+  const btn = page.locator('#btn-music');
+  await press('#btn-music');
+  await waitFor(page, 'window.__festin.audio.musicStatus().playing === null', 2000);
+  let st = await audio('a.musicStatus()');
+  check(st.muted && st.playing === null && (await btn.getAttribute('aria-pressed')) === 'false', 'le bouton de musique du HUD coupe la musique');
+  await press('#btn-music');
+  check(await isPlaying('battle'), 'le bouton de musique du HUD la remet en route');
+  await press('#btn-mute');
+  check(await audio('a.isMuted()') === true && await isPlaying('battle'), 'couper les effets laisse la musique jouer');
+  await press('#btn-mute');
+  check(await audio('a.isMuted()') === false, 'les effets sonores se réactivent');
+
+  // --- caméra : glisser, carte, retour au héros
+  await page.evaluate(() => { const g = window.__festin.game; g.enemies.length = 0; g.waveQueue.length = 0; g.gapT = -9999; });
+  await sleep(400);
+  const cam = () => page.evaluate(() => ({ c: window.__festin.renderer.cam, m: window.__festin.renderer.manual, max: window.__festin.renderer.maxCam }));
+  const c0 = await cam();
+  check(c0.max > 200, `la caméra peut parcourir ${Math.round(c0.max)} px de terrain en plus de l'écran`);
+  const cvBox = await page.locator('#cv').boundingBox();
+  const sx = cvBox.x + cvBox.width * 0.7; const sy = cvBox.y + cvBox.height * 0.45;
+  const ex = cvBox.x + cvBox.width * 0.2;
+  if (touch) {
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchStart', touchPoints: [{ x: sx, y: sy, id: 3 }] });
+    for (let i = 1; i <= 8; i++) { await cdp.send('Input.dispatchTouchEvent', { type: 'touchMove', touchPoints: [{ x: sx + (ex - sx) * i / 8, y: sy, id: 3 }] }); await sleep(20); }
+    await cdp.send('Input.dispatchTouchEvent', { type: 'touchEnd', touchPoints: [] });
+  } else {
+    await page.mouse.move(sx, sy); await page.mouse.down();
+    for (let i = 1; i <= 8; i++) { await page.mouse.move(sx + (ex - sx) * i / 8, sy); await sleep(20); }
+    await page.mouse.up();
+  }
+  await sleep(200);
+  const c1 = await cam();
+  check(c1.m && c1.c > c0.c + 60, `glisser sur le terrain déplace la caméra (${Math.round(c0.c)} -> ${Math.round(c1.c)})`);
+  check(await page.locator('#btn-recenter:not(.hidden)').count() === 1, 'le bouton « Revenir au héros » apparaît');
+  await press('#btn-recenter');
+  await sleep(300);
+  check(!(await cam()).m, 'le bouton ramène la caméra sur le héros');
+  const rb = await page.locator('#radar').boundingBox();
+  if (rb && rb.width > 10) {
+    if (touch) await page.locator('#radar').tap({ position: { x: rb.width * 0.95, y: rb.height / 2 } });
+    else await page.locator('#radar').click({ position: { x: rb.width * 0.95, y: rb.height / 2 } });
+    await sleep(300);
+    const c2 = await cam();
+    check(c2.m && c2.c > c0.max * 0.7, `toucher la carte envoie la caméra à droite, vers la soucoupe (${Math.round(c2.c)}/${Math.round(c2.max)})`);
+  } else check(false, 'la carte du champ de bataille est visible');
+  await page.screenshot({ path: `test-results/${label.replace(/\W+/g, '-')}-soucoupe.png` });
+
+  // --- soucoupe-mère : un lutin traverse le terrain et l'attaque
+  await page.evaluate(() => { const g = window.__festin.game; g.biscuits = 500; g.summonCd.lutin = 0; g.summon('lutin'); g.summonCd.lutin = 0; g.summon('lutin'); });
+  check(await waitFor(page, 'window.__festin.game.saucer.hp < window.__festin.game.saucer.max', 40000), 'des alliés arrivés à droite attaquent la soucoupe-mère');
+  const hpInfo = await game(page, '({ hp: g.saucer.hp, max: g.saucer.max })');
+  check(hpInfo.max === 6000, `la soucoupe du niveau 1 a ${hpInfo.max} PV (il lui en reste ${Math.round(hpInfo.hp)})`);
+  check(await game(page, 'g.state') === 'playing', 'la partie continue tant que la soucoupe tient');
+
+  // --- 0 PV : victoire immédiate malgré les vagues restantes
+  await page.evaluate(() => { const g = window.__festin.game; g.saucer.reinf = 6; g.saucer.hp = 10; });
+  check(await waitFor(page, 'window.__festin.game.state === "won"', 30000), 'à 0 PV, victoire immédiate');
+  const end = await game(page, '({ kind: g.winKind, wave: g.waveIdx, waves: g.level.waves.length, foes: g.enemies.length })');
+  check(end.kind === 'saucer' && end.foes === 0, `victoire « soucoupe » (aliens restants : ${end.foes}, vague ${end.wave + 1}/${end.waves})`);
+  check(!live || await waitFor(page, 'window.__festin.audio.musicStatus().jingle === "victory"', 6000), 'le jingle de victoire retentit');
+  check(await waitFor(page, '!document.querySelector("#modal").classList.contains("hidden")', 15000), 'l\'écran de résultat s\'affiche après l\'explosion');
+  const txt = await page.locator('#modal').innerText();
+  check(/Soucoupe/i.test(txt), 'le message de victoire éclair parle de la soucoupe détruite');
+  await page.screenshot({ path: `test-results/${label.replace(/\W+/g, '-')}-victoire-soucoupe.png` });
+  st = await audio('a.musicStatus()');
+  check(st.errors === 0, `aucune exception du moteur audio (${st.notes} notes jouées, ${st.starts} lectures)`);
+  check(errors.length === 0, `aucune erreur JavaScript${errors.length ? ` : ${errors[0]}` : ''}`);
+  await ctx.close();
+  await browser.close();
+}
+
 import { mkdirSync } from 'node:fs';
 mkdirSync('test-results', { recursive: true });
 
 if (wanted.includes('chromium')) await desktopSuite('Chromium', chromium);
 if (wanted.includes('firefox')) await desktopSuite('Firefox', firefox);
 if (wanted.includes('chromium')) await bonusSuite(chromium);
+if (wanted.includes('chromium')) await featuresSuite('Chromium ordinateur', chromium, { viewport: { width: 1280, height: 720 } });
+if (wanted.includes('firefox')) await featuresSuite('Firefox ordinateur', firefox, { viewport: { width: 1280, height: 720 } });
+if (wanted.includes('chromium')) {
+  await featuresSuite('iPhone portrait', chromium, { ...devices['iPhone 13'] }, true);
+  await featuresSuite('iPhone paysage', chromium, { ...devices['iPhone 13 landscape'] }, true);
+}
 if (wanted.includes('chromium')) {
   await mobileSuite('iPhone portrait', 'iPhone 13', 'portrait');
   await mobileSuite('iPhone paysage', 'iPhone 13', 'landscape');

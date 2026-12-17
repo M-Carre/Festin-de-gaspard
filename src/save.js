@@ -8,6 +8,7 @@ const DEFAULTS = () => ({
   hero: 'gaspard',
   up: {},
   muted: false,
+  musicMuted: false,
   bonusBest: 0,
 });
 
