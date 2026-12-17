@@ -1,0 +1,18 @@
+{
+  "name": "festin-de-gaspard",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Le Festin de Gaspard : prototype web de jeu de défense de Noël en 2D vue de côté.",
+  "type": "module",
+  "scripts": {
+    "dev": "vite --host 0.0.0.0",
+    "build": "vite build",
+    "preview": "vite preview --host 0.0.0.0",
+    "sim": "node scripts/sim.mjs",
+    "test:e2e": "node tests/e2e.mjs"
+  },
+  "devDependencies": {
+    "playwright": "^1.49.0",
+    "vite": "^6.0.0"
+  }
+}

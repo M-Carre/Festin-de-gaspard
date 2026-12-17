@@ -1,0 +1,72 @@
+<!doctype html>
+<html lang="fr">
+  <head>
+    <meta charset="UTF-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, maximum-scale=1, user-scalable=no, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#14204f" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta name="mobile-web-app-capable" content="yes" />
+    <meta name="apple-mobile-web-app-status-bar-style" content="black-translucent" />
+    <meta name="apple-mobile-web-app-title" content="Festin de Gaspard" />
+    <meta name="description" content="Le Festin de Gaspard : un jeu de défense de Noël au Pôle Nord." />
+    <link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 64 64'%3E%3Ccircle cx='32' cy='36' r='24' fill='%23f28c28'/%3E%3Cpath d='M10 28 L32 2 L54 28Z' fill='%23d62839'/%3E%3Ccircle cx='32' cy='4' r='6' fill='%23fff'/%3E%3C/svg%3E" />
+    <title>Le Festin de Gaspard</title>
+  </head>
+  <body>
+    <div id="app">
+      <main id="screen" class="screen" aria-live="polite"></main>
+
+      <section id="battle" class="hidden" aria-label="Combat">
+        <header id="hud">
+          <div class="hud-left">
+            <button id="btn-pause" class="round-btn" aria-label="Pause" type="button">
+              <svg viewBox="0 0 24 24"><rect x="6" y="5" width="4" height="14" rx="1.5"/><rect x="14" y="5" width="4" height="14" rx="1.5"/></svg>
+            </button>
+            <button id="btn-mute" class="round-btn" aria-label="Couper le son" type="button">
+              <svg viewBox="0 0 24 24" class="ico-on"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path d="M16 8.5a5 5 0 0 1 0 7M18.5 6a8.5 8.5 0 0 1 0 12" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+              <svg viewBox="0 0 24 24" class="ico-off"><path d="M4 9v6h4l5 4V5L8 9H4z"/><path d="M16 9l5 6M21 9l-5 6" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>
+            </button>
+          </div>
+          <div class="hud-bars">
+            <div class="meter meter-workshop" title="Santé de l'atelier">
+              <i id="hud-workshop"></i><span class="meter-label">Atelier</span><b id="hud-workshop-txt">0</b>
+            </div>
+            <div class="meter meter-hero" title="Santé du héros">
+              <i id="hud-hero"></i><span class="meter-label" id="hud-hero-name">Héros</span><b id="hud-hero-txt">0</b>
+            </div>
+            <div class="meter meter-wave" title="Progression de la vague">
+              <i id="hud-progress"></i><span class="meter-label" id="hud-wave">Vague 1/3</span><b id="hud-progress-txt">0 %</b>
+            </div>
+          </div>
+          <div class="hud-right">
+            <div class="biscuits" title="Biscuits">
+              <img id="hud-biscuit-icon" alt="" />
+              <b id="hud-biscuits">0</b>
+            </div>
+          </div>
+        </header>
+
+        <div id="stage"><canvas id="cv" aria-label="Zone de jeu"></canvas></div>
+
+        <footer id="controls">
+          <div class="pad pad-move">
+            <button id="btn-left" class="ctl move" type="button" aria-label="Aller à gauche"><svg viewBox="0 0 24 24"><path d="M15 4 6 12l9 8V4z"/></svg><kbd>Q</kbd></button>
+            <button id="btn-right" class="ctl move" type="button" aria-label="Aller à droite"><svg viewBox="0 0 24 24"><path d="M9 4l9 8-9 8V4z"/></svg><kbd>D</kbd></button>
+          </div>
+          <div class="pad pad-allies" id="pad-allies"></div>
+          <div class="pad pad-specials" id="pad-specials"></div>
+        </footer>
+
+        <div id="banner" class="banner"><b id="banner-text"></b><span id="banner-sub"></span></div>
+        <div id="tip" class="tip hidden"></div>
+        <div id="hero-down" class="hero-down hidden"></div>
+        <div id="modal" class="modal hidden"></div>
+      </section>
+    </div>
+    <div id="rotate-hint" class="hidden"></div>
+    <script type="module" src="/src/main.js"></script>
+  </body>
+</html>
