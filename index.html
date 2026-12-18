@@ -55,6 +55,7 @@
 
         <div id="stage">
           <canvas id="cv" aria-label="Zone de jeu : glisse pour explorer le terrain"></canvas>
+          <div id="items" class="items" aria-label="Objets à usage unique"></div>
           <div id="nav">
             <canvas id="radar" aria-label="Carte du champ de bataille : touche pour regarder ailleurs"></canvas>
             <button id="btn-recenter" class="recenter hidden" type="button">Revenir au héros</button>
@@ -76,6 +77,7 @@
         <div id="modal" class="modal hidden"></div>
       </section>
     </div>
+    <div id="music-toast" class="music-toast" role="status" aria-live="off"><span class="note" aria-hidden="true">♪</span><span><b id="music-toast-title"></b><i id="music-toast-by"></i></span></div>
     <div id="rotate-hint" class="hidden"></div>
     <script type="module" src="/src/main.js"></script>
   </body>

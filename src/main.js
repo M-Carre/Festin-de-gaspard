@@ -1,17 +1,21 @@
 import './style.css';
 import {
-  HEROES, HERO_ORDER, ALLIES, ALLY_ORDER, ENEMIES, SPECIALS, UPGRADES, LEVELS, BONUS_LEVEL, upgradeCost, VIEW_H, WORLD_W,
+  HEROES, HERO_ORDER, ALLIES, ALLY_ORDER, SKILL_BY_ID, SLOT_KEYS, ITEMS, ITEM_ORDER, ITEM_MAX, ITEM_KEYS, UPGRADES, UPGRADE_CATS,
+  UPGRADE_BY_ID, LEVELS, BONUS_LEVEL, WEAPONS, upgradeCost, ownedSkills, slotCount, sanitizeLoadout, VIEW_H, WORLD_W,
   SAUCER_X, SAUCER_HW, WORKSHOP_EDGE,
 } from './data.js';
 import { Battle, GiftRun } from './engine.js';
 import { Renderer } from './renderer.js';
 import { iconURL } from './art.js';
 import {
-  initAudio, hookUnlock, setMuted, isMuted, sfx, audioState,
+  initAudio, hookUnlock, setMuted, isMuted, sfx, audioState, setMusicMutedLevel as setMusicMuted, isMusicMutedLevel as isMusicMuted, setDuck as duckMusic,
 } from './audio.js';
 import {
-  playTrack, playJingle, setMusicMuted, isMusicMuted, duckMusic, musicStatus, renderOffline, trackNames,
+  playJingle, renderOffline, trackNames, currentJingle,
 } from './music.js';
+import {
+  initPlaylist, nextTrack, refreshPlaylist, playlistStatus, playlistTracks, seekNearEnd,
+} from './playlist.js';
 import { loadSave, writeSave, resetSave } from './save.js';
 
 const $ = (sel) => document.querySelector(sel);
@@ -22,12 +26,14 @@ const coarse = window.matchMedia('(pointer: coarse)').matches;
 let save = loadSave();
 setMuted(!!save.muted);
 setMusicMuted(!!save.musicMuted);
+save.loadout = sanitizeLoadout(save.loadout, save.up);
 hookUnlock();
 
 const els = {
   screen: $('#screen'), battle: $('#battle'), stage: $('#stage'), cv: $('#cv'), modal: $('#modal'),
   banner: $('#banner'), bannerText: $('#banner-text'), bannerSub: $('#banner-sub'), tip: $('#tip'), heroDown: $('#hero-down'),
-  pad: { allies: $('#pad-allies'), specials: $('#pad-specials') },
+  pad: { allies: $('#pad-allies'), specials: $('#pad-specials') }, items: $('#items'), toast: $('#music-toast'),
+  toastTitle: $('#music-toast-title'), toastBy: $('#music-toast-by'),
 };
 const hud = {
   workshop: $('#hud-workshop'), workshopTxt: $('#hud-workshop-txt'), hero: $('#hud-hero'), heroTxt: $('#hud-hero-txt'),
@@ -44,6 +50,7 @@ let resultShown = false;
 let currentLevel = 1;
 let allyButtons = [];
 let specialButtons = [];
+let itemButtons = [];
 
 // ------------------------------------------------------------------ utilitaires d'interface
 
@@ -58,7 +65,6 @@ function persist() {
 
 function showScreen(html, cls = '') {
   hideBattle();
-  playTrack('menu');
   els.screen.classList.remove('hidden');
   els.screen.className = `screen ${cls}`;
   els.screen.innerHTML = html;
@@ -94,6 +100,8 @@ function screenMenu() {
         <div class="audio-row">
           <button class="btn small ${isMusicMuted() ? 'off' : ''}" data-act="music" type="button" aria-pressed="${!isMusicMuted()}">Musique : ${isMusicMuted() ? 'coupée' : 'activée'}</button>
           <button class="btn small ${isMuted() ? 'off' : ''}" data-act="mute" type="button" aria-pressed="${!isMuted()}">Effets : ${isMuted() ? 'coupés' : 'activés'}</button>
+          <button class="btn small" data-act="next-track" type="button">Morceau suivant</button>
+          <button class="btn small" data-go="credits" type="button">Crédits musique</button>
         </div>
         <button class="btn small off" data-act="reset" type="button">Effacer la sauvegarde</button>
       </div>
@@ -134,35 +142,131 @@ function screenLevels() {
     </div>`);
 }
 
+let atelierTab = 'heros';
+
+const lvlOf = (id) => save.up[id] || 0;
+
+function upgRow(u) {
+  const l = lvlOf(u.id);
+  const maxed = l >= u.max;
+  const cost = maxed ? 0 : upgradeCost(u, l);
+  const locked = !!u.skill && u.id.startsWith('sp_') && !ownedSkills(save.up).includes(u.skill);
+  const can = !maxed && !locked && save.coins >= cost;
+  let name = u.nom;
+  let desc = u.desc || '';
+  let icon = u.icon;
+  if (u.tiers) {
+    const t = u.tiers[Math.min(l, u.tiers.length - 1)];
+    name = t.nom;
+    desc = t.desc;
+    if (t.id) icon = t.id;
+  }
+  if (locked) desc = `Achète d'abord la compétence « ${SKILL_BY_ID[u.skill].nom} ».`;
+  const showPips = u.max > 1;
+  const action = maxed ? `<span class="btn small off" aria-disabled="true">${u.max === 1 ? 'Acheté' : 'Maximum'}</span>`
+    : locked ? '<span class="btn small off" aria-disabled="true">Verrouillé</span>'
+      : `<button class="btn small ${can ? 'green' : 'off'}" data-buy="${u.id}" type="button" aria-label="Acheter ${name} pour ${cost} pièces"><img src="${iconURL('coin', 40)}" alt="" />${cost}</button>`;
+  return `<div class="upg ${locked ? 'locked' : ''}" data-upg="${u.id}">
+    <img src="${iconURL(icon, 60)}" alt="" />
+    <div class="info"><div class="name">${name}</div><div class="desc">${desc}</div>
+    ${showPips ? `<div class="pips" aria-label="Niveau ${l} sur ${u.max}">${Array.from({ length: u.max }, (_, k) => `<i class="${k < l ? 'on' : ''}"></i>`).join('')}</div>` : ''}</div>
+    ${action}
+  </div>`;
+}
+
+function groupsHTML(cat) {
+  const list = UPGRADES.filter((u) => u.cat === cat);
+  const groups = [...new Set(list.map((u) => u.groupe))];
+  return groups.map((g) => `<div class="upg-group"><h3>${g}</h3>${list.filter((u) => u.groupe === g).map(upgRow).join('')}</div>`).join('');
+}
+
+function loadoutHTML() {
+  const owned = ownedSkills(save.up);
+  const n = slotCount(save.up);
+  const lo = sanitizeLoadout(save.loadout, save.up);
+  const slots = Array.from({ length: 3 }, (_, i) => {
+    if (i >= n) return `<div class="slot locked"><span class="slot-key">${SLOT_KEYS[i].toUpperCase()}</span><b>Verrouillé</b><small>À acheter plus bas</small></div>`;
+    const sk = SKILL_BY_ID[lo[i]];
+    if (!sk) return `<div class="slot locked"><span class="slot-key">${SLOT_KEYS[i].toUpperCase()}</span><b>Libre</b><small>Achète une compétence</small></div>`;
+    return `<button class="slot" data-slot="${i}" type="button" aria-label="Emplacement ${i + 1} : ${sk.nom}. Toucher pour changer">
+      <span class="slot-key">${SLOT_KEYS[i].toUpperCase()}</span><img src="${iconURL(sk.id, 64)}" alt="" /><b>${sk.court}</b><small>${owned.length > 1 ? 'Changer' : ''}</small></button>`;
+  }).join('');
+  return `<div class="card"><h3>Compétences en combat</h3>
+    <p>Choisis quelles compétences tu emportes. Touche un emplacement pour changer de compétence.</p>
+    <div class="slots">${slots}</div></div>`;
+}
+
+function atelierIntro(tab) {
+  if (tab === 'heros') {
+    const w = WEAPONS[Math.min(WEAPONS.length - 1, lvlOf('weapon'))];
+    return `<div class="card info-card"><img src="${iconURL(w.id, 72)}" alt="" /><div><h3>Arme actuelle</h3><p><b>${w.nom}</b> : ${w.desc}</p><p style="opacity:.85">Chaque nouvelle arme remplace la précédente.</p></div></div>`;
+  }
+  if (tab === 'defenses') {
+    const ns = lvlOf('sent_slots');
+    const g = lvlOf('gardien');
+    return `<div class="card info-card"><img src="${iconURL('sentinelle', 72)}" alt="" /><div><h3>Bonhommes de neige</h3>
+      <p>Ils n'apparaissent sur le terrain que si tu les achètes ici. Ils lancent des boules de neige sur les aliens et ne sont jamais blessés.</p>
+      <p><b>Sur le terrain :</b> ${ns} sentinelle${ns > 1 ? 's' : ''}${g ? ' · 1 gardien de glace' : ''}${!ns && !g ? ' (aucun pour l\'instant)' : ''}</p></div></div>`;
+  }
+  if (tab === 'competences') return loadoutHTML();
+  if (tab === 'atelier') {
+    return `<div class="card info-card"><img src="${iconURL('biscuit', 72)}" alt="" /><div><h3>Atelier et four à biscuits</h3><p>Les biscuits servent à appeler les amis. Plus ils arrivent vite et plus tu peux en stocker, plus ton armée grandit.</p></div></div>`;
+  }
+  if (tab === 'amis') {
+    return `<div class="card info-card"><img src="${iconURL('lutin', 72)}" alt="" /><div><h3>Tes amis</h3><p>Rends chaque ami plus solide ou plus fort, séparément.</p></div></div>`;
+  }
+  return '';
+}
+
+function itemsHTML() {
+  const rows = ITEM_ORDER.map((id, i) => {
+    const it = ITEMS[id];
+    const n = save.items[id] || 0;
+    const full = n >= ITEM_MAX;
+    const can = !full && save.coins >= it.cost;
+    return `<div class="upg" data-item="${id}">
+      <img src="${iconURL(id, 60)}" alt="" />
+      <div class="info"><div class="name">${it.nom}</div><div class="desc">${it.desc}</div>
+      <div class="stock">En réserve : <b>${n}</b> / ${ITEM_MAX} · touche <kbd>${ITEM_KEYS[i]}</kbd></div></div>
+      ${full ? '<span class="btn small off" aria-disabled="true">Plein</span>'
+    : `<button class="btn small ${can ? 'green' : 'off'}" data-buyitem="${id}" type="button" aria-label="Acheter ${it.nom} pour ${it.cost} pièces"><img src="${iconURL('coin', 40)}" alt="" />${it.cost}</button>`}
+    </div>`;
+  }).join('');
+  return `<div class="card info-card"><img src="${iconURL('soin', 72)}" alt="" /><div><h3>Objets à usage unique</h3><p>Achète-les ici, puis utilise-les pendant un combat avec les boutons ronds à droite de l'écran. Ils sont conservés d'une partie à l'autre.</p></div></div>
+  <div class="upg-group">${rows}</div>`;
+}
+
 function screenUpgrades() {
-  const groups = [...new Set(UPGRADES.map((u) => u.groupe))];
-  const html = groups.map((g) => `
-    <div class="upg-group"><h3>${g}</h3>
-    ${UPGRADES.filter((u) => u.groupe === g).map((u) => {
-    const lvl = save.up[u.id] || 0;
-    const maxed = lvl >= u.max;
-    const cost = upgradeCost(u, lvl);
-    const can = save.coins >= cost;
-    return `<div class="upg" data-upg="${u.id}">
-        <img src="${iconURL(u.icon, 60)}" alt="" />
-        <div class="info"><div class="name">${u.nom}</div><div class="desc">${u.desc}</div>
-        <div class="pips" aria-label="Niveau ${lvl} sur ${u.max}">${Array.from({ length: u.max }, (_, i) => `<i class="${i < lvl ? 'on' : ''}"></i>`).join('')}</div></div>
-        ${maxed ? '<span class="btn small off" aria-disabled="true">Maximum</span>'
-    : `<button class="btn small ${can ? 'green' : 'off'}" data-buy="${u.id}" type="button"><img src="${iconURL('coin', 40)}" alt="" />${cost}</button>`}
-      </div>`;
-  }).join('')}</div>`).join('');
+  const tabs = UPGRADE_CATS.map((c) => `<button class="tab ${c.id === atelierTab ? 'on' : ''}" data-tab="${c.id}" type="button" role="tab" aria-selected="${c.id === atelierTab}">
+    <img src="${iconURL(c.icon, 44)}" alt="" /><span>${c.nom}</span></button>`).join('');
+  const body = atelierTab === 'objets' ? itemsHTML() : `${atelierIntro(atelierTab)}${groupsHTML(atelierTab)}`;
   const prev = els.screen.scrollTop;
   showScreen(`
     <div class="wrap">
       <div class="topbar">
         <button class="btn small" data-go="back" type="button">Retour</button>
-        <h2>Améliorations</h2>
+        <h2>Atelier</h2>
         ${coinsHTML()}
       </div>
-      <p style="margin:0;text-align:center;opacity:.9">Dépense tes pièces pour devenir plus fort avant le prochain niveau.</p>
-      ${html}
+      <div class="tabs" role="tablist" aria-label="Catégories d'améliorations">${tabs}</div>
+      ${body}
     </div>`);
   els.screen.scrollTop = prev;
+}
+
+function screenCredits() {
+  const rows = playlistTracks.map((t) => `<div class="card credit"><b>${t.titre}</b>
+    <div>${t.compositeur}${t.interprete ? ` · ${t.interprete}` : ''}</div>
+    <div class="lic">Licence : ${t.licence}</div>
+    ${t.attribution ? `<div class="lic">${t.attribution}</div>` : ''}
+    <div class="lic">Source : ${t.source}</div></div>`).join('');
+  showScreen(`
+    <div class="wrap help">
+      <div class="topbar"><button class="btn small" data-go="back" type="button">Retour</button><h2>Crédits musique</h2><span style="width:70px"></span></div>
+      <div class="card"><p>La musique de fond est faite de ${playlistTracks.length} enregistrements classiques libres de droits (domaine public ou licences Creative Commons qui autorisent la réutilisation). Les droits de chaque enregistrement appartiennent à ses auteurs et interprètes, selon la licence indiquée.</p>
+      <p>Les images, les effets sonores et le code du jeu sont originaux.</p></div>
+      ${rows}
+    </div>`);
 }
 
 function screenHeroes() {
@@ -174,7 +278,7 @@ function screenHeroes() {
       <img src="${iconURL(id, 130)}" alt="${h.nom}" />
       <div class="info"><h3>${h.nom}</h3><div style="opacity:.85">${h.titre}</div>
       <div class="perk">${h.perk}</div>
-      <p class="stat">PV ${h.hp} · Vitesse ${h.speed >= 200 ? 'très rapide' : 'normale'} · Poêle ${h.melee.dmg} · Lancer ${h.ranged.dmg}</p>
+      <p class="stat">PV ${h.hp} · Vitesse ${h.speed >= 200 ? 'très rapide' : 'normale'} · Corps à corps ${h.melee.dmg} · Lancer ${h.ranged.dmg}</p>
       <p class="stat">${h.desc}</p>
       ${owned
     ? `<button class="btn small ${sel ? 'off' : 'green'}" data-pick="${id}" type="button">${sel ? 'Héros actuel' : 'Choisir'}</button>`
@@ -197,7 +301,7 @@ function screenHelp() {
     const a = ALLIES[id];
     return `<div class="row"><img src="${iconURL(id, 60)}" alt="" /><div><b>${a.nom}</b> (${a.cost} biscuits)<br /><span style="opacity:.85">${a.role}</span></div></div>`;
   }).join('');
-  const specials = SPECIALS.map((s, i) => `<div class="row"><img src="${iconURL(s.id, 60)}" alt="" /><div><b>${s.nom}</b> <kbd>${s.key.toUpperCase()}</kbd><br /><span style="opacity:.85">${s.desc}</span></div></div>`).join('');
+  const specials = Object.values(SKILL_BY_ID).map((s) => `<div class="row"><img src="${iconURL(s.id, 60)}" alt="" /><div><b>${s.nom}</b><br /><span style="opacity:.85">${s.desc}</span></div></div>`).join('');
   showScreen(`
     <div class="wrap help">
       <div class="topbar"><button class="btn small" data-go="back" type="button">Retour</button><h2>Comment jouer ?</h2><span style="width:70px"></span></div>
@@ -213,19 +317,20 @@ function screenHelp() {
         </ul></div>
       <div class="card"><h3>Invoquer des alliés</h3>
         <p>Les biscuits se régénèrent sans cesse et grossissent quand tu bats des aliens. Dépense-les pour appeler des alliés (touches <kbd>1</kbd> à <kbd>4</kbd>) :</p>${allies}</div>
-      <div class="card"><h3>Attaques spéciales</h3>${specials}<p>Chaque attaque a un temps de recharge affiché sur son bouton.</p></div>
+      <div class="card"><h3>Compétences</h3><p>Tu commences avec la Tarte de Noël. Achète d'autres compétences et des emplacements à l'atelier (jusqu'à 3), puis choisis lesquelles emporter. Touches <kbd>A</kbd> <kbd>Z</kbd> <kbd>E</kbd>. Chaque compétence a un temps de recharge affiché sur son bouton.</p>${specials}</div>
+      <div class="card"><h3>Bonhommes de neige et objets</h3><p>Des bonhommes de neige défenseurs peuvent être achetés à l'atelier (onglet Défenses) : ils lancent des boules de neige et ne sont jamais blessés. Les objets à usage unique (chocolat chaud, étoile protectrice, panier de biscuits) se trouvent dans l'onglet Objets et s'utilisent avec les boutons ronds à droite en combat (touches <kbd>5</kbd> <kbd>6</kbd> <kbd>7</kbd>).</p></div>
       <div class="card"><h3>Entre les niveaux</h3>
-        <p>Gagne des pièces, puis achète des améliorations : PV et dégâts du héros, alliés, attaques spéciales, biscuits et solidité de l'atelier. Le niveau bonus te laisse attraper des cadeaux pour gagner encore plus de pièces.</p>
+        <p>Gagne des pièces, puis passe à l'atelier : armes du héros, amis, défenses, four à biscuits, compétences et objets. Le niveau bonus te laisse attraper des cadeaux pour gagner encore plus de pièces.</p>
         <p>Raccourcis : <kbd>P</kbd> pause · <kbd>M</kbd> musique · <kbd>S</kbd> effets sonores (boutons ♪ et haut-parleur en haut de l'écran). Ta progression est sauvegardée automatiquement sur cet appareil.</p></div>
     </div>`);
 }
 
 let backTarget = 'menu';
-const SCREENS = { menu: screenMenu, levels: screenLevels, upgrades: screenUpgrades, heroes: screenHeroes, help: screenHelp };
+const SCREENS = { menu: screenMenu, levels: screenLevels, upgrades: screenUpgrades, heroes: screenHeroes, help: screenHelp, credits: screenCredits };
 let currentScreen = 'menu';
 function go(name) {
   if (name === 'back') name = backTarget;
-  if (['upgrades', 'heroes', 'help'].includes(name)) backTarget = currentScreen === 'upgrades' || currentScreen === 'heroes' || currentScreen === 'help' ? backTarget : currentScreen;
+  if (['upgrades', 'heroes', 'help', 'credits'].includes(name)) backTarget = ['upgrades', 'heroes', 'help', 'credits'].includes(currentScreen) ? backTarget : currentScreen;
   else backTarget = 'menu';
   currentScreen = name;
   SCREENS[name]();
@@ -240,10 +345,14 @@ els.screen.addEventListener('click', (ev) => {
     save.muted = !save.muted; setMuted(save.muted); persist(); sfx('click'); screenMenu(); return;
   }
   if (t.dataset.act === 'music') {
-    save.musicMuted = !isMusicMuted(); setMusicMuted(save.musicMuted); persist(); sfx('click'); screenMenu(); return;
+    save.musicMuted = !isMusicMuted(); setMusicMuted(save.musicMuted); refreshPlaylist(); persist(); sfx('click'); screenMenu(); return;
+  }
+  if (t.dataset.act === 'next-track') {
+    if (isMusicMuted()) { save.musicMuted = false; setMusicMuted(false); persist(); }
+    nextTrack(); sfx('click'); screenMenu(); return;
   }
   if (t.dataset.act === 'reset') {
-    if (t.dataset.confirm) { save = resetSave(); setMuted(false); setMusicMuted(false); sfx('click'); screenMenu(); return; }
+    if (t.dataset.confirm) { save = resetSave(); setMuted(false); setMusicMuted(false); refreshPlaylist(); sfx('click'); screenMenu(); return; }
     t.dataset.confirm = '1'; t.textContent = 'Appuie encore pour confirmer'; return;
   }
   if (t.dataset.level) {
@@ -255,13 +364,37 @@ els.screen.addEventListener('click', (ev) => {
     return;
   }
   if (t.dataset.buy) {
-    const u = UPGRADES.find((x) => x.id === t.dataset.buy);
+    const u = UPGRADE_BY_ID[t.dataset.buy];
     const lvl = save.up[u.id] || 0;
     const cost = upgradeCost(u, lvl);
-    if (lvl >= u.max || save.coins < cost) { sfx('deny'); return; }
+    const locked = !!u.skill && u.id.startsWith('sp_') && !ownedSkills(save.up).includes(u.skill);
+    if (lvl >= u.max || locked || save.coins < cost) { sfx('deny'); return; }
     save.coins -= cost;
     save.up[u.id] = lvl + 1;
+    save.loadout = sanitizeLoadout(save.loadout, save.up);
     persist(); sfx('buy'); screenUpgrades(); return;
+  }
+  if (t.dataset.tab) { atelierTab = t.dataset.tab; sfx('click'); els.screen.scrollTop = 0; screenUpgrades(); els.screen.scrollTop = 0; return; }
+  if (t.dataset.buyitem) {
+    const it = ITEMS[t.dataset.buyitem];
+    const n = save.items[it.id] || 0;
+    if (n >= ITEM_MAX || save.coins < it.cost) { sfx('deny'); return; }
+    save.coins -= it.cost;
+    save.items[it.id] = n + 1;
+    persist(); sfx('buy'); screenUpgrades(); return;
+  }
+  if (t.dataset.slot) {
+    const i = Number(t.dataset.slot);
+    const owned = ownedSkills(save.up);
+    const lo = sanitizeLoadout(save.loadout, save.up);
+    if (owned.length < 2) { sfx('deny'); return; }
+    const cur = lo[i];
+    const next = owned[(owned.indexOf(cur) + 1) % owned.length];
+    const j = lo.indexOf(next);
+    if (j >= 0 && j !== i) lo[j] = cur;
+    lo[i] = next;
+    save.loadout = lo;
+    persist(); sfx('click'); screenUpgrades(); return;
   }
   if (t.dataset.pick) { save.hero = t.dataset.pick; persist(); sfx('click'); screenHeroes(); return; }
   if (t.dataset.unlock) {
@@ -277,8 +410,10 @@ function buildControls(bonus) {
   els.battle.classList.toggle('bonus', bonus);
   els.pad.allies.innerHTML = '';
   els.pad.specials.innerHTML = '';
+  els.items.innerHTML = '';
   allyButtons = [];
   specialButtons = [];
+  itemButtons = [];
   if (bonus) return;
   ALLY_ORDER.forEach((id, i) => {
     const a = ALLIES[id];
@@ -291,15 +426,30 @@ function buildControls(bonus) {
     els.pad.allies.appendChild(b);
     allyButtons.push({ id, el: b, fill: b.querySelector('.cdfill'), txt: b.querySelector('.cdtxt'), state: '' });
   });
-  SPECIALS.forEach((s, i) => {
+  game.skills.forEach((id, i) => {
+    const s = SKILL_BY_ID[id];
     const b = document.createElement('button');
     b.type = 'button';
-    b.className = `ctl special s${i + 1}`;
-    b.setAttribute('aria-label', `Attaque spéciale : ${s.nom}`);
-    b.innerHTML = `<span class="lbl">${s.court}</span><img src="${iconURL(s.id, 72)}" alt="" /><kbd>${s.key.toUpperCase()}</kbd><span class="cdfill"></span><span class="cdtxt"></span>`;
+    b.className = `ctl special k-${id}`;
+    b.setAttribute('aria-label', `Compétence : ${s.nom}`);
+    b.innerHTML = `<span class="lbl">${s.court}</span><img src="${iconURL(id, 72)}" alt="" /><kbd>${SLOT_KEYS[i].toUpperCase()}</kbd><span class="cdfill"></span><span class="cdtxt"></span>`;
     bindPress(b, () => doSpecial(i));
     els.pad.specials.appendChild(b);
     specialButtons.push({ el: b, fill: b.querySelector('.cdfill'), txt: b.querySelector('.cdtxt'), state: '' });
+  });
+  els.pad.specials.style.setProperty('--n', String(game.skills.length));
+  const owned = ITEM_ORDER.filter((id) => (save.items[id] || 0) > 0);
+  ITEM_ORDER.forEach((id, i) => {
+    if (!owned.includes(id)) return;
+    const it = ITEMS[id];
+    const b = document.createElement('button');
+    b.type = 'button';
+    b.className = `ctl item i-${id}`;
+    b.setAttribute('aria-label', `Utiliser ${it.nom}`);
+    b.innerHTML = `<img src="${iconURL(id, 56)}" alt="" /><span class="count"></span><kbd>${ITEM_KEYS[i]}</kbd><span class="cdfill"></span>`;
+    bindPress(b, () => doItem(id));
+    els.items.appendChild(b);
+    itemButtons.push({ id, el: b, count: b.querySelector('.count'), state: '' });
   });
 }
 
@@ -334,6 +484,14 @@ function doSpecial(i) {
   if (!ok && btn) { btn.el.classList.remove('shake'); void btn.el.offsetWidth; btn.el.classList.add('shake'); sfx('deny'); }
 }
 
+function doItem(id) {
+  if (!game || paused || game.mode !== 'battle') return;
+  const ok = game.useItem(id);
+  const btn = itemButtons.find((b) => b.id === id);
+  if (ok) { save.items[id] = game.items[id]; persist(); sfx('click'); }
+  else if (btn) { btn.el.classList.remove('shake'); void btn.el.offsetWidth; btn.el.classList.add('shake'); sfx('deny'); }
+}
+
 function startBattle(levelId) {
   initAudio();
   currentLevel = levelId;
@@ -342,12 +500,13 @@ function startBattle(levelId) {
   const bonus = levelId === 'bonus';
   game = bonus
     ? new GiftRun({ heroId: save.hero, upgrades: save.up })
-    : new Battle({ levelId, heroId: save.hero, upgrades: save.up });
+    : new Battle({
+      levelId, heroId: save.hero, upgrades: save.up, loadout: sanitizeLoadout(save.loadout, save.up), items: save.items,
+    });
   els.screen.classList.add('hidden');
   els.battle.classList.remove('hidden');
   els.modal.classList.add('hidden');
   buildControls(bonus);
-  playTrack(bonus ? 'bonus' : 'battle');
   duckMusic(false);
   renderer.worldW = game.worldW;
   hud.heroName.textContent = HEROES[save.hero].nom;
@@ -507,7 +666,9 @@ window.addEventListener('keydown', (ev) => {
   if (k === 'c') { renderer.recenter(); return; }
   if (paused) return;
   if (['1', '2', '3', '4'].includes(k)) { ev.preventDefault(); initAudio(); doSummon(ALLY_ORDER[Number(k) - 1]); return; }
-  const si = SPECIALS.findIndex((s) => s.key === k);
+  const ii = ITEM_KEYS.indexOf(k);
+  if (ii >= 0) { ev.preventDefault(); initAudio(); doItem(ITEM_ORDER[ii]); return; }
+  const si = SLOT_KEYS.indexOf(k);
   if (si >= 0) { ev.preventDefault(); initAudio(); doSpecial(si); }
 });
 
@@ -547,6 +708,7 @@ function toggleMusic() {
   initAudio();
   save.musicMuted = !isMusicMuted();
   setMusicMuted(save.musicMuted);
+  refreshPlaylist();
   persist();
   muteButtonState();
   sfx('click');
@@ -640,7 +802,7 @@ function finishBattle() {
 const TIPS = [
   { at: 1, dur: 6, text: coarse ? 'Maintiens ◀ ▶ pour déplacer ton héros. Il attaque tout seul !' : 'Déplace ton héros avec ← → ou Q D. Il attaque tout seul !' },
   { at: 9, dur: 7, text: coarse ? 'Touche un allié en bas pour l\'invoquer (il coûte des biscuits).' : 'Invoque des alliés avec les boutons du bas ou les touches 1 à 4.' },
-  { at: 18, dur: 7, text: 'Les attaques spéciales brillent quand elles sont prêtes : utilise-les !' },
+  { at: 18, dur: 7, text: 'Les compétences brillent quand elles sont prêtes : utilise-les !' },
   { at: 27, dur: 7, text: coarse ? 'Le terrain est long : glisse le doigt ou touche la carte en haut pour regarder plus loin.' : 'Le terrain est long : glisse à la souris, utilise la molette ou clique sur la carte en haut.' },
   { at: 36, dur: 8, text: 'À droite, la Soucoupe-Mère est attaquable : une très grosse poussée de tes alliés peut la détruire !' },
 ];
@@ -680,6 +842,18 @@ function updateHud() {
       b.el.style.setProperty('--cd', (cd / def.cd).toFixed(2));
       if (cd > 0) setText(`ab${b.id}`, b.txt, String(Math.ceil(cd)));
     }
+    itemButtons.forEach((b) => {
+      const n = g.items[b.id] || 0;
+      const cd = g.itemCd[b.id] || 0;
+      const st = `${n}-${cd > 0 ? 'c' : 'r'}`;
+      if (b.state !== st) {
+        b.state = st;
+        b.count.textContent = String(n);
+        b.el.classList.toggle('cooling', cd > 0);
+        b.el.classList.toggle('empty', n <= 0);
+      }
+      b.el.style.setProperty('--cd', (cd / ITEMS[b.id].cd).toFixed(2));
+    });
     specialButtons.forEach((b, i) => {
       const cd = g.specCd[i];
       const st = cd > 0 ? 'c' : 'r';
@@ -723,10 +897,9 @@ function updateHud() {
 function handleEvent(e) {
   if (e === 'win' || e === 'lose') {
     if (isMusicMuted()) sfx(e);
-    else playJingle(e === 'win' ? 'victory' : 'defeat', { delay: game.winKind === 'saucer' ? 1.1 : 0.05, then: 'menu' });
+    else playJingle(e === 'win' ? 'victory' : 'defeat', { delay: game.winKind === 'saucer' ? 1.1 : 0.05 });
     return;
   }
-  if (e === 'boss' && game.mode === 'battle' && game.level.boss && game.waveIdx === game.level.waves.length - 1) playTrack('boss');
   sfx(e);
 }
 
@@ -761,7 +934,34 @@ window.__festin = {
   get game() { return game; },
   get save() { return save; },
   get renderer() { return renderer; },
-  audio: { audioState, musicStatus, renderOffline, trackNames, isMusicMuted, isMuted },
+  audio: {
+    audioState, musicStatus: () => ({ ...playlistStatus(), jingle: currentJingle(), muted: isMusicMuted() }), renderOffline, trackNames, isMusicMuted, isMuted, nextTrack, seekNearEnd,
+  },
 };
+
+// ------------------------------------------------------------------ message discret « titre · compositeur »
+
+let toastT1 = 0;
+let toastT2 = 0;
+function showTrackToast(tr) {
+  if (!tr) return;
+  els.toastTitle.textContent = tr.titreCourt || tr.titre;
+  els.toastBy.textContent = tr.compositeurCourt || tr.compositeur;
+  const el = els.toast;
+  const inBattle = !els.battle.classList.contains('hidden');
+  el.classList.toggle('on-menu', !inBattle);
+  if (inBattle) {
+    const lows = ['#hud', '#nav'].map((q) => { const n = $(q); return n ? n.getBoundingClientRect().bottom : 0; });
+    el.style.setProperty('--toast-top', `${Math.round(Math.max(...lows) + 6)}px`);
+  }
+  clearTimeout(toastT1);
+  clearTimeout(toastT2);
+  el.classList.remove('fade');
+  el.classList.add('show');
+  toastT1 = setTimeout(() => el.classList.add('fade'), 1000);
+  toastT2 = setTimeout(() => el.classList.remove('show', 'fade'), 1000 + 1300);
+}
+
+initPlaylist({ onTrack: showTrackToast });
 
 go('menu');

@@ -36,7 +36,7 @@ async function holdButton(page, sel, ms) {
 async function newPage(browser, contextOptions, errors) {
   const ctx = await browser.newContext(contextOptions);
   const page = await ctx.newPage();
-  page.on('pageerror', (e) => errors.push(e.message));
+  page.on('pageerror', (e) => errors.push(String(e.stack || e.message).split('\n').slice(0, 3).join(' | ')));
   page.on('console', (m) => { if (m.type() === 'error') errors.push(m.text()); });
   return { ctx, page };
 }
@@ -48,7 +48,8 @@ async function playUntilEnd(page, timeout) {
   while (Date.now() - t0 < timeout) {
     if (await page.locator('#modal .panel').count() && await page.locator('#modal:not(.hidden)').count()) return true;
     for (let i = 0; i < 4; i++) await allyBtns.nth(i).dispatchEvent('pointerdown');
-    for (let i = 0; i < 3; i++) await specBtns.nth(i).dispatchEvent('pointerdown');
+    const ns = await specBtns.count();
+    for (let i = 0; i < ns; i++) await specBtns.nth(i).dispatchEvent('pointerdown');
     const x = await game(page, 'g && g.hero.x');
     const front = await game(page, 'g && g.enemies.length ? Math.min(...g.enemies.map(e => e.x)) : 0');
     await page.keyboard.up('q');
@@ -95,17 +96,14 @@ async function desktopSuite(name, browserType) {
   await page.keyboard.press('2');
   check(await game(page, 'g.allies.some(a => a.id === "canard")'), 'un canard est invoqué avec la touche 2');
 
-  // attaques spéciales
+  // compétences : une seule (la Tarte de Noël) au départ
+  check(await page.locator('.ctl.special').count() === 1 && await game(page, 'g.skills.join()') === 'tarte', 'au départ : une seule compétence équipée (Tarte de Noël)');
+  check(await page.locator('.ctl.item').count() === 0, 'aucun objet en réserve au départ : pas de bouton d\'objet');
+  check(await game(page, 'g.defs.length') === 0, 'aucun bonhomme de neige défenseur sur le terrain avant achat');
   await waitFor(page, 'window.__festin.game.specCd[0] <= 0', 20000);
   await page.keyboard.press('a');
   check(await game(page, 'g.specCd[0] > 5'), 'la Tarte de Noël part et se recharge');
-  check(await page.locator('.ctl.special').nth(0).evaluate((el) => el.classList.contains('cooling')), 'la recharge de la Tarte est visible sur le bouton');
-  await waitFor(page, 'window.__festin.game.specCd[1] <= 0', 20000);
-  await page.locator('.ctl.special').nth(1).click();
-  check(await game(page, 'g.stormT > 0'), 'le Blizzard du Pôle Nord se déclenche');
-  await waitFor(page, 'window.__festin.game.specCd[2] <= 0', 30000);
-  await page.keyboard.press('e');
-  check(await game(page, 'g.effects.some(e => e.type === "gift")'), 'la Pluie de cadeaux tombe');
+  check(await waitFor(page, 'document.querySelector(".ctl.special").classList.contains("cooling")', 3000), 'la recharge de la Tarte est visible sur le bouton');
 
   // pause
   await page.keyboard.press('p');
@@ -127,6 +125,7 @@ async function desktopSuite(name, browserType) {
   check(await buy.count() === 1, "l'écran d'améliorations s'affiche");
   await buy.click();
   const save2 = await page.evaluate((k) => JSON.parse(localStorage.getItem(k)), SAVE_KEY);
+  check(await page.locator('.tab').count() === 6, 'l\'atelier propose 6 catégories');
   check(save2.up.heroHp === 1 && save2.coins < coinsBefore, `achat d'une amélioration (${coinsBefore} -> ${save2.coins} pièces)`);
   check(errors.length === 0, `aucune erreur JavaScript avant rechargement${errors.length ? ` : ${errors[0]}` : ''}`);
   await page.reload();
@@ -272,44 +271,71 @@ async function featuresSuite(label, browserType, contextOptions, touch = false) 
   const live = canRun || browserType !== firefox;
   if (live) {
     check(canRun, 'le premier toucher/clic réveille le moteur audio (contexte « running »)');
-    check(await waitFor(page, 'window.__festin.audio.musicStatus().playing === "menu" && window.__festin.audio.musicStatus().notes > 0', 6000), 'la musique du menu démarre et joue des notes');
+    check(await waitFor(page, 'window.__festin.audio.musicStatus().playing && window.__festin.audio.musicStatus().time > 0.1', 8000), 'un morceau classique démarre au premier geste et avance');
+    const st0 = await audio('a.musicStatus()');
+    check(st0.count >= 20 && st0.errors === 0 && st0.track && st0.track.titre && st0.track.compositeur, `catalogue de ${st0.count} morceaux, lecture en cours : « ${st0.track && st0.track.titre} » (${st0.track && st0.track.compositeur})`);
+    // message discret : titre + compositeur, 1 s fixe puis fondu d'environ 1,25 s
+    const toast = () => page.evaluate(() => { const t = document.querySelector('#music-toast'); const cs = getComputedStyle(t); return { cls: t.className, op: Number(cs.opacity), pe: cs.pointerEvents, txt: t.textContent }; });
+    await page.evaluate(() => window.__festin.audio.nextTrack());
+    const t0 = Date.now();
+    const stNew = await audio('a.musicStatus()');
+    await waitFor(page, `document.querySelector("#music-toast").classList.contains("show") && document.querySelector("#music-toast").textContent.includes(${JSON.stringify(stNew.track.titre)})`, 4000);
+    const a = await toast();
+    check(a.cls.includes('show') && a.pe === 'none' && a.txt.includes(stNew.track.compositeur) && a.txt.includes(stNew.track.titre), `le message de morceau s'affiche (« ${a.txt} ») sans bloquer les clics`);
+    await sleep(Math.max(0, 600 - (Date.now() - t0)));
+    const b0 = await toast();
+    check(b0.op > 0.9 && !b0.cls.includes('fade'), 'le message reste pleinement visible pendant la première seconde');
+    await sleep(Math.max(0, 1700 - (Date.now() - t0)));
+    const c0 = await toast();
+    check(c0.cls.includes('fade') && c0.op < 0.95 && c0.op > 0, `puis il s'estompe (opacité ${c0.op.toFixed(2)})`);
+    await sleep(Math.max(0, 2900 - (Date.now() - t0)));
+    const d0 = await toast();
+    check(!d0.cls.includes('show') && d0.op === 0, 'et il disparaît complètement');
+    // enchaînement automatique sans répétition immédiate
+    const idBefore = (await audio('a.musicStatus()')).playing;
+    await page.evaluate(() => window.__festin.audio.seekNearEnd());
+    const chained = await waitFor(page, `window.__festin.audio.musicStatus().playing && window.__festin.audio.musicStatus().playing !== ${JSON.stringify(idBefore)}`, 8000);
+    check(chained, 'à la fin d\'un morceau, le suivant démarre tout seul');
+    const ord = (await audio('a.musicStatus()')).order;
+    check(new Set(ord).size === ord.length && ord.length >= 20, 'ordre mélangé : chaque morceau une seule fois par tour');
+    check(await waitFor(page, 'document.querySelector("#music-toast").classList.contains("show")', 3000), 'le message réapparaît pour le nouveau morceau');
   }
   await press('[data-go=menu]');
 
   // --- moteur musical : chaque morceau est rendu hors ligne sans exception
   const names = await audio('a.trackNames()');
-  check(names.tracks.length === 4 && names.jingles.length === 2, `4 musiques et 2 jingles disponibles (${names.tracks.join(', ')} / ${names.jingles.join(', ')})`);
-  for (const n of [...names.tracks, ...names.jingles]) {
+  check(names.jingles.length === 2, `2 jingles disponibles (${names.jingles.join(', ')})`);
+  for (const n of names.jingles) {
     const r = await page.evaluate((nm) => window.__festin.audio.renderOffline(nm, 6), n);
     check(r.peak > 0.02 && r.peak < 3 && r.nonFinite === 0 && r.events > 8, `rendu hors ligne « ${n} » : pic ${r.peak.toFixed(2)}, ${r.events} sons, ${r.bpm} pulsations/min`);
   }
 
   // --- boutons musique / effets dans le menu
-  const isPlaying = (n) => (live ? waitFor(page, `window.__festin.audio.musicStatus().playing === ${JSON.stringify(n)}`, 4000) : Promise.resolve(true));
+  const isPlaying = () => (live ? waitFor(page, 'window.__festin.audio.musicStatus().playing', 6000) : Promise.resolve(true));
   await press('[data-act=music]');
   check((await page.locator('[data-act=music]').innerText()).includes('coupée') && await audio('a.musicStatus().playing') === null && await audio('a.isMusicMuted()'), 'menu : « Musique : coupée » arrête la musique');
   await press('[data-act=music]');
-  check(await isPlaying('menu') && !(await audio('a.isMusicMuted()')), 'menu : « Musique : activée » la relance');
+  check(await isPlaying() && !(await audio('a.isMusicMuted()')), 'menu : « Musique : activée » la relance');
   await press('[data-act=mute]');
-  check((await page.locator('[data-act=mute]').innerText()).includes('coupés') && await isPlaying('menu'), 'menu : couper les effets garde la musique');
+  check((await page.locator('[data-act=mute]').innerText()).includes('coupés') && await isPlaying(), 'menu : couper les effets garde la musique');
   await press('[data-act=mute]');
 
   // --- combat : champ de bataille agrandi + musique de combat
   await press('[data-go=levels]');
   await press('[data-level="1"]');
   check(await waitFor(page, 'window.__festin.game && window.__festin.game.state === "playing"'), 'le niveau 1 se lance');
-  check(await game(page, 'g.worldW') >= 1380, `le terrain fait ${await game(page, 'g.worldW')} px de large (960 avant)`);
-  check(await isPlaying('battle'), 'la musique de combat se lance');
+  check(await game(page, 'g.worldW') === 2880, `le terrain fait ${await game(page, 'g.worldW')} px de large (1440 avant, doublé)`);
+  check(await isPlaying(), 'la musique continue en combat (sans coupure)');
 
   const btn = page.locator('#btn-music');
   await press('#btn-music');
-  await waitFor(page, 'window.__festin.audio.musicStatus().playing === null', 2000);
+  await waitFor(page, '!window.__festin.audio.musicStatus().playing', 2000);
   let st = await audio('a.musicStatus()');
   check(st.muted && st.playing === null && (await btn.getAttribute('aria-pressed')) === 'false', 'le bouton de musique du HUD coupe la musique');
   await press('#btn-music');
-  check(await isPlaying('battle'), 'le bouton de musique du HUD la remet en route');
+  check(await isPlaying(), 'le bouton de musique du HUD la remet en route');
   await press('#btn-mute');
-  check(await audio('a.isMuted()') === true && await isPlaying('battle'), 'couper les effets laisse la musique jouer');
+  check(await audio('a.isMuted()') === true && await isPlaying(), 'couper les effets laisse la musique jouer');
   await press('#btn-mute');
   check(await audio('a.isMuted()') === false, 'les effets sonores se réactivent');
 
@@ -360,13 +386,118 @@ async function featuresSuite(label, browserType, contextOptions, touch = false) 
   check(await waitFor(page, 'window.__festin.game.state === "won"', 30000), 'à 0 PV, victoire immédiate');
   const end = await game(page, '({ kind: g.winKind, wave: g.waveIdx, waves: g.level.waves.length, foes: g.enemies.length })');
   check(end.kind === 'saucer' && end.foes === 0, `victoire « soucoupe » (aliens restants : ${end.foes}, vague ${end.wave + 1}/${end.waves})`);
-  check(!live || await waitFor(page, 'window.__festin.audio.musicStatus().jingle === "victory"', 6000), 'le jingle de victoire retentit');
+  check(!live || await waitFor(page, 'window.__festin.audio.musicStatus().jingle === "victory"', 6000), 'le jingle de victoire retentit (la musique classique fait une pause)');
   check(await waitFor(page, '!document.querySelector("#modal").classList.contains("hidden")', 15000), 'l\'écran de résultat s\'affiche après l\'explosion');
   const txt = await page.locator('#modal').innerText();
   check(/Soucoupe/i.test(txt), 'le message de victoire éclair parle de la soucoupe détruite');
   await page.screenshot({ path: `test-results/${label.replace(/\W+/g, '-')}-victoire-soucoupe.png` });
   st = await audio('a.musicStatus()');
-  check(st.errors === 0, `aucune exception du moteur audio (${st.notes} notes jouées, ${st.starts} lectures)`);
+  check(st.errors === 0, `aucune erreur de lecture audio (${st.starts} morceaux démarrés)`);
+  check(errors.length === 0, `aucune erreur JavaScript${errors.length ? ` : ${errors[0]}` : ''}`);
+  await ctx.close();
+  await browser.close();
+}
+
+
+async function atelierSuite(label, browserType, contextOptions, touch = false) {
+  console.log(`\n== ${label} : atelier, défenses, objets ==`);
+  const browser = await browserType.launch();
+  const errors = [];
+  const { ctx, page } = await newPage(browser, contextOptions, errors);
+  await page.addInitScript((key) => {
+    if (!localStorage.getItem(key)) {
+      localStorage.setItem(key, JSON.stringify({
+        ver: 2, coins: 3000, unlocked: 3, stars: {}, heroes: ['gaspard'], hero: 'gaspard', up: {}, items: {}, loadout: ['tarte'], muted: true, musicMuted: true, bonusBest: 0,
+      }));
+    }
+  }, SAVE_KEY);
+  await page.goto(`${BASE}/?vitesse=4`);
+  const press = (sel) => (touch ? page.locator(sel).tap() : page.locator(sel).click());
+  const saved = () => page.evaluate((k) => JSON.parse(localStorage.getItem(k)), SAVE_KEY);
+  const overflow = async (when) => {
+    const m = await page.evaluate(() => ({ sw: document.documentElement.scrollWidth, cw: window.innerWidth }));
+    check(m.sw <= m.cw, `pas de défilement horizontal (${when}) ${m.sw} / ${m.cw}`);
+  };
+
+  await press('[data-go=upgrades]');
+  const tabs = await page.locator('.tab').evaluateAll((els) => els.map((e) => [e.dataset.tab, e.getBoundingClientRect().height, e.getBoundingClientRect().width]));
+  check(tabs.length === 6 && tabs.map((t) => t[0]).join() === 'heros,amis,defenses,atelier,competences,objets', `6 catégories : ${tabs.map((t) => t[0]).join(', ')}`);
+  check(Math.min(...tabs.flatMap((t) => [t[1], t[2]])) >= 44, 'les onglets sont assez grands pour le doigt (44 px)');
+  await overflow('atelier');
+
+  // héros : armes qui se remplacent
+  await press('[data-tab=heros]');
+  check((await page.locator('.info-card').innerText()).includes('Cuillère'), 'arme de départ : cuillère en bois');
+  await press('[data-buy=weapon]');
+  check((await saved()).up.weapon === 1 && (await page.locator('.info-card').innerText()).includes('Rouleau'), 'achat du rouleau à pâtisserie : il remplace la cuillère');
+  await press('[data-buy=weapon]'); await press('[data-buy=weapon]');
+  check((await saved()).up.weapon === 3 && (await page.locator('.info-card').innerText()).includes('Louche') && await page.locator('[data-buy=weapon]').count() === 0, 'jusqu\'à la louche dorée, puis plus d\'achat possible');
+
+  // défenses : seulement après achat
+  await press('[data-tab=defenses]');
+  check((await page.locator('.info-card').innerText()).includes('aucun'), 'défenses : aucun bonhomme de neige tant que rien n\'est acheté');
+  await overflow('défenses');
+  await press('[data-buy=sent_slots]'); await press('[data-buy=sent_slots]');
+  await press('[data-buy=gardien]');
+  const s1 = await saved();
+  check(s1.up.sent_slots === 2 && s1.up.gardien === 1, 'achat de 2 sentinelles et du gardien de glace');
+
+  // compétences
+  await press('[data-tab=competences]');
+  check(await page.locator('.upg[data-upg=sp_chant].locked').count() === 1 && await page.locator('[data-buy=sp_chant]').count() === 0, 'une amélioration de compétence non possédée est verrouillée');
+  check(await page.locator('.slot[data-slot]').count() === 1 && await page.locator('.slot.locked').count() === 2, '1 emplacement de compétence utilisable, 2 verrouillés');
+  await press('[data-buy=slots]');
+  await press('[data-buy=unlock_blizzard]');
+  const s2 = await saved();
+  check(s2.up.slots === 1 && s2.up.unlock_blizzard === 1 && s2.loadout.join() === 'tarte,blizzard', `nouvelle compétence équipée automatiquement (${s2.loadout.join(', ')})`);
+  await press('.slot[data-slot="0"]');
+  check((await saved()).loadout.join() === 'blizzard,tarte', 'toucher un emplacement échange les compétences');
+  await overflow('compétences');
+
+  // objets
+  await press('[data-tab=objets]');
+  await press('[data-buyitem=soin]'); await press('[data-buyitem=soin]'); await press('[data-buyitem=etoile]');
+  const s3 = await saved();
+  check(s3.items.soin === 2 && s3.items.etoile === 1 && s3.coins < s1.coins, `objets achetés : ${s3.items.soin} chocolats, ${s3.items.etoile} étoile`);
+
+  // amis et atelier
+  await press('[data-tab=amis]');
+  await press('[data-buy=ally_lutin_hp]'); await press('[data-buy=ally_lutin_dmg]'); await press('[data-buy=ally_discount]');
+  await press('[data-tab=atelier]');
+  await press('[data-buy=biscuit]'); await press('[data-buy=panier]');
+  const s4 = await saved();
+  check(s4.up.ally_lutin_hp === 1 && s4.up.ally_lutin_dmg === 1 && s4.up.ally_discount === 1 && s4.up.biscuit === 1 && s4.up.panier === 1, 'amis, économies, four à biscuits et panier achetés');
+
+  // combat : défenses, compétences équipées, objets
+  await press('[data-go=back]');
+  await press('[data-go=levels]');
+  await press('[data-level="1"]');
+  check(await waitFor(page, 'window.__festin.game && window.__festin.game.state === "playing"'), 'le niveau 1 se lance avec les achats');
+  check(await game(page, 'g.defs.filter(d => d.kind === "sentinelle").length') === 2 && await game(page, 'g.defs.some(d => d.kind === "gardien")'), 'les bonhommes de neige achetés sont sur le terrain');
+  check(await game(page, 'g.skills.join()') === 'blizzard,tarte' && await page.locator('.ctl.special').count() === 2, 'deux compétences équipées, dans l\'ordre choisi');
+  check(await page.locator('.ctl.item').count() === 2, 'deux boutons d\'objets (chocolat, étoile)');
+  check(await game(page, 'g.allyCost("lutin")') === 20, 'le lutin coûte 20 biscuits (-20 %)');
+  const sizes = await page.locator('.ctl.item, .ctl.special').evaluateAll((els) => els.map((e) => Math.min(e.getBoundingClientRect().width, e.getBoundingClientRect().height)));
+  check(Math.min(...sizes) >= 44, `boutons de compétence et d'objet d'au moins 44 px (${Math.round(Math.min(...sizes))})`);
+  const vp = page.viewportSize();
+  const inside = await page.locator('.ctl.item, .ctl.special, .ctl.ally, .ctl.move').evaluateAll((els, v) => els.every((e) => { const r = e.getBoundingClientRect(); return r.left >= -1 && r.top >= -1 && r.right <= v.width + 1 && r.bottom <= v.height + 1; }), vp);
+  check(inside, 'tous les boutons restent dans l\'écran');
+  await page.evaluate(() => { const g = window.__festin.game; g.specCd.fill(0); g.hero.hp = 60; });
+  await press('.ctl.special >> nth=0');
+  check(await game(page, 'g.stormT > 0'), 'la première compétence équipée (Blizzard) se déclenche');
+  await press('.ctl.item >> nth=0');
+  check(await game(page, 'g.hero.hp > 60 && g.items.soin === 1') && (await saved()).items.soin === 1, 'le chocolat chaud soigne et le stock est mis à jour dans la sauvegarde');
+  check(await waitFor(page, 'document.querySelector(".ctl.item").classList.contains("cooling")', 3000), 'la recharge de l\'objet est visible');
+  await press('.ctl.item >> nth=1');
+  check(await game(page, 'g.shieldT > 4'), 'l\'étoile protectrice rend les amis invincibles');
+  if (!touch) {
+    await page.keyboard.press('z');
+    check(await game(page, 'g.effects.some(e => e.type === "pie")'), 'la touche Z lance la deuxième compétence');
+  }
+  await page.evaluate(() => { const g = window.__festin.game; g.enemies.length = 0; g.waveQueue.length = 0; g.gapT = -9999; g.hero.x = 700; });
+  const e = await page.evaluate(() => { const g = window.__festin.game; const u = g.spawnEnemy('chou', 900); u.hp = u.max = 1e6; return u.uid; });
+  await sleep(4000);
+  check(await page.evaluate((uid) => { const g = window.__festin.game; const u = g.enemies.find((x) => x.uid === uid); return u && u.hp < u.max; }, e), 'les défenses attaquent vraiment les aliens à portée');
   check(errors.length === 0, `aucune erreur JavaScript${errors.length ? ` : ${errors[0]}` : ''}`);
   await ctx.close();
   await browser.close();
@@ -375,16 +506,31 @@ async function featuresSuite(label, browserType, contextOptions, touch = false) 
 import { mkdirSync } from 'node:fs';
 mkdirSync('test-results', { recursive: true });
 
-if (wanted.includes('chromium')) await desktopSuite('Chromium', chromium);
-if (wanted.includes('firefox')) await desktopSuite('Firefox', firefox);
-if (wanted.includes('chromium')) await bonusSuite(chromium);
-if (wanted.includes('chromium')) await featuresSuite('Chromium ordinateur', chromium, { viewport: { width: 1280, height: 720 } });
-if (wanted.includes('firefox')) await featuresSuite('Firefox ordinateur', firefox, { viewport: { width: 1280, height: 720 } });
-if (wanted.includes('chromium')) {
-  await featuresSuite('iPhone portrait', chromium, { ...devices['iPhone 13'] }, true);
-  await featuresSuite('iPhone paysage', chromium, { ...devices['iPhone 13 landscape'] }, true);
+const only = (process.env.ONLY || 'desktop,bonus,atelier,features,mobile').split(',');
+const chr = wanted.includes('chromium');
+const ff = wanted.includes('firefox');
+if (only.includes('desktop')) {
+  if (chr) await desktopSuite('Chromium', chromium);
+  if (ff) await desktopSuite('Firefox', firefox);
 }
-if (wanted.includes('chromium')) {
+if (only.includes('bonus') && chr) await bonusSuite(chromium);
+if (only.includes('atelier')) {
+  if (chr) await atelierSuite('Chromium ordinateur', chromium, { viewport: { width: 1280, height: 720 } });
+  if (ff) await atelierSuite('Firefox ordinateur', firefox, { viewport: { width: 1280, height: 720 } });
+  if (chr) {
+    await atelierSuite('iPhone portrait', chromium, { ...devices['iPhone 13'] }, true);
+    await atelierSuite('iPhone paysage', chromium, { ...devices['iPhone 13 landscape'] }, true);
+  }
+}
+if (only.includes('features')) {
+  if (chr) await featuresSuite('Chromium ordinateur', chromium, { viewport: { width: 1280, height: 720 } });
+  if (ff) await featuresSuite('Firefox ordinateur', firefox, { viewport: { width: 1280, height: 720 } });
+  if (chr) {
+    await featuresSuite('iPhone portrait', chromium, { ...devices['iPhone 13'] }, true);
+    await featuresSuite('iPhone paysage', chromium, { ...devices['iPhone 13 landscape'] }, true);
+  }
+}
+if (only.includes('mobile') && chr) {
   await mobileSuite('iPhone portrait', 'iPhone 13', 'portrait');
   await mobileSuite('iPhone paysage', 'iPhone 13', 'landscape');
   await mobileSuite('iPhone SE portrait', 'iPhone SE', 'portrait');

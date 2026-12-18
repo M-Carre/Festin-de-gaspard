@@ -1,8 +1,7 @@
-// Moteur musical : joue les partitions de tracks.js avec des synthétiseurs Web Audio (aucun fichier audio).
-import { TRACKS, JINGLES, trackLengthSteps } from './tracks.js';
-import {
-  getContext, getAudioContext, getMusicBus, onAudioReady, setMusicMutedLevel, isMusicMutedLevel, setDuck,
-} from './audio.js';
+// Petit synthétiseur Web Audio pour les jingles de victoire et de défaite (la musique du jeu est classique, voir playlist.js).
+import { JINGLES, trackLengthSteps } from './tracks.js';
+import { getContext, getMusicBus, isMusicMutedLevel } from './audio.js';
+import { pausePlaylist, resumePlaylist } from './playlist.js';
 
 const SEMI = { C: 0, D: 2, E: 4, F: 5, G: 7, A: 9, B: 11 };
 const LOOKAHEAD = 0.22;
@@ -357,98 +356,51 @@ class Sequencer {
   }
 }
 
-// ------------------------------------------------------------------ gestion de la musique du jeu
+// ------------------------------------------------------------------ jingles
 
-let wanted = null;
-let seq = null;
-let seqName = null;
 let jingle = null;
 let jingleTimer = null;
 
-function stopSeq(fade = 0.5) {
-  if (seq) seq.stop(fade);
-  seq = null;
-  seqName = null;
-}
-
-function sync() {
-  if (isMusicMutedLevel() || jingle) { if (isMusicMutedLevel()) stopSeq(0.05); return; }
-  const ctx = getContext();
-  const bus = getMusicBus();
-  if (!ctx || !bus || !wanted) return;
-  if (seq && seqName === wanted) return;
-  stopSeq(0.6);
-  seqName = wanted;
-  seq = new Sequencer(ctx, bus, TRACKS[wanted], { startAt: ctx.currentTime + 0.06, fadeIn: 0.5 });
-  stats.starts++;
-  seq.start();
-}
-
-onAudioReady(sync);
-
 function cancelJingle() {
   if (jingleTimer) { clearTimeout(jingleTimer); jingleTimer = null; }
-  if (jingle) { jingle.stop(0.2); jingle = null; }
+  if (jingle) { jingle.stop(0.2); jingle = null; resumePlaylist('jingle'); }
 }
 
-export function playTrack(name) {
-  if (!TRACKS[name]) return;
-  cancelJingle();
-  wanted = name;
-  sync();
-}
-
-export function stopMusic() {
-  cancelJingle();
-  wanted = null;
-  stopSeq(0.4);
-}
-
-// Joue un jingle (victoire / défaite) puis revient à la piste `then`.
-export function playJingle(name, { delay = 0, then = 'menu' } = {}) {
+// Joue un jingle (victoire / défaite) pendant que le morceau classique fait une pause, puis le reprend.
+export function playJingle(name, { delay = 0 } = {}) {
   const def = JINGLES[name];
   if (!def) return;
   cancelJingle();
-  wanted = then;
   const ctx = getContext();
   const bus = getMusicBus();
-  if (isMusicMutedLevel() || !ctx || !bus) { sync(); return; }
-  stopSeq(0.3);
+  if (isMusicMutedLevel() || !ctx || !bus) return;
+  pausePlaylist('jingle');
   jingle = new Sequencer(ctx, bus, def, { startAt: ctx.currentTime + delay + 0.05, onEnd: null });
   stats.starts++;
-  const total = delay + jingle.lengthSecs + 0.9;
+  const total = delay + jingle.lengthSecs + 1.2;
   jingle.start();
-  jingleTimer = setTimeout(() => { jingleTimer = null; jingle = null; sync(); }, total * 1000);
+  jingleTimer = setTimeout(() => { jingleTimer = null; jingle = null; resumePlaylist('jingle'); }, total * 1000);
 }
 
-export function setMusicMuted(m) {
-  setMusicMutedLevel(m);
-  if (m) { stopSeq(0.05); if (jingle) { jingle.stop(0.05); jingle = null; } } else sync();
+export function stopJingle() {
+  cancelJingle();
 }
 
-export function isMusicMuted() {
-  return isMusicMutedLevel();
+export function currentJingle() {
+  return jingle ? jingle.def.id : null;
 }
 
-export function duckMusic(on) {
-  setDuck(on);
-}
-
-export function musicStatus() {
-  const ctx = getAudioContext();
-  return {
-    wanted, playing: seq ? seqName : null, jingle: jingle ? jingle.def.id : null, muted: isMusicMutedLevel(),
-    ctx: ctx ? ctx.state : 'absent', notes: stats.notes, errors: stats.errors, lastError: stats.lastError, starts: stats.starts,
-  };
+export function jingleStats() {
+  return stats;
 }
 
 export function trackNames() {
-  return { tracks: Object.keys(TRACKS), jingles: Object.keys(JINGLES) };
+  return { jingles: Object.keys(JINGLES) };
 }
 
 // Rendu hors ligne (tests) : renvoie pic, niveau moyen et nombre d'événements pour vérifier le moteur sans carte son.
 export async function renderOffline(name, seconds = 8, sampleRate = 22050) {
-  const def = TRACKS[name] || JINGLES[name];
+  const def = JINGLES[name];
   if (!def) throw new Error(`Piste inconnue : ${name}`);
   const OAC = window.OfflineAudioContext || window.webkitOfflineAudioContext;
   const oc = new OAC(1, Math.ceil(seconds * sampleRate), sampleRate);

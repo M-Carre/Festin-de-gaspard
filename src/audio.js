@@ -1,4 +1,4 @@
-// Audio du jeu : effets sonores et musique générés avec la Web Audio API (aucun fichier audio).
+// Audio du jeu : effets sonores générés avec la Web Audio API ; la musique classique (fichiers MP3) passe par le circuit « musique ».
 // Deux circuits indépendants (effets et musique) passent par un compresseur commun.
 let ctx = null;
 let master = null;
@@ -10,9 +10,10 @@ let duck = false;
 let unlocked = false;
 let unlockHooked = false;
 const readyListeners = [];
+const gestureListeners = [];
 const lastPlayed = {};
 
-const MUSIC_LEVEL = 0.5;
+const MUSIC_LEVEL = 0.6;
 const SFX_LEVEL = 0.5;
 
 function applyLevels() {
@@ -77,10 +78,19 @@ export function onAudioReady(fn) {
 
 // Déverrouillage au premier toucher ou clic (iOS exige un geste utilisateur) ; on garde l'écoute
 // pour relancer le son si le système l'interrompt (appel téléphonique, verrouillage de l'écran...).
+export function onGesture(fn) {
+  gestureListeners.push(fn);
+}
+
 export function hookUnlock() {
   if (unlockHooked) return;
   unlockHooked = true;
-  const handler = () => { initAudio(); };
+  const handler = () => {
+    initAudio();
+    for (const fn of gestureListeners) {
+      try { fn(); } catch { /* ignore */ }
+    }
+  };
   for (const ev of ['touchend', 'pointerup', 'pointerdown', 'mousedown', 'click', 'keydown']) {
     window.addEventListener(ev, handler, { capture: true, passive: true });
   }
@@ -190,6 +200,7 @@ const SOUNDS = {
   tarte: () => tone({ f: 300, f2: 700, dur: 0.6, vol: 0.14, type: 'sine' }),
   boom: () => { noise({ dur: 0.45, vol: 0.35, f: 700, f2: 60, type: 'lowpass', q: 0.5 }); tone({ f: 120, f2: 35, dur: 0.4, vol: 0.3, type: 'sine' }); },
   blizzard: () => { noise({ dur: 1.4, vol: 0.22, f: 400, f2: 3000, q: 0.6 }); [1319, 1568, 2093].forEach((f, i) => tone({ f, dur: 0.4, vol: 0.05, delay: 0.1 + i * 0.12 })); },
+  chant: () => [659, 784, 988, 1319, 988, 1319, 1568].forEach((f, i) => tone({ f, dur: 0.3, vol: 0.09, delay: i * 0.1, type: 'sine' })),
   cadeaux: () => [784, 988, 1175, 1568].forEach((f, i) => tone({ f, dur: 0.25, vol: 0.1, delay: i * 0.08, type: 'triangle' })),
   giftHit: () => { noise({ dur: 0.18, vol: 0.18, f: 1000, f2: 200, type: 'lowpass' }); tone({ f: 160, f2: 60, dur: 0.15, vol: 0.14 }); },
   coin: () => { tone({ f: 988, dur: 0.07, vol: 0.12, type: 'square' }); tone({ f: 1319, dur: 0.18, vol: 0.12, delay: 0.07, type: 'square' }); },
