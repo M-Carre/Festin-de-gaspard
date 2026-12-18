@@ -41,7 +41,7 @@ if (mode === 'tableau' || mode === 'soucoupe') {
   const tot = [];
   for (let k = 0; k < N; k++) {
     seedRandom(77 + k * 131);
-    const r = campaign({ style });
+    const r = campaign({ style, strategy: process.env.STRATEGIE || 'focus' });
     const per = {};
     for (const row of r.rows) per[row.level] = row.try;
     tot.push(per);

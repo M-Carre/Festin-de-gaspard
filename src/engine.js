@@ -1,8 +1,8 @@
 import {
-  WORLD_W, BONUS_W, WORKSHOP_EDGE, SPAWN_X, ADVANCE_LIMIT, LANE_MIN, LANE_MAX, MAX_BISCUITS, START_BISCUITS,
-  BASE_REGEN, WORKSHOP_BASE_HP, MAX_ALLIES, HEROES, ALLIES, ALLY_ORDER, ENEMIES, SPECIALS, LEVELS,
+  WORLD_W, BONUS_W, WORKSHOP_EDGE, SPAWN_X, ADVANCE_LIMIT, LANE_MIN, LANE_MAX, BASE_MAX_BISCUITS, START_BISCUITS,
+  BASE_REGEN, WORKSHOP_BASE_HP, MAX_ALLIES, HEROES, ALLIES, ALLY_ORDER, ENEMIES, SKILL_BY_ID, LEVELS,
   BONUS_LEVEL, SAUCER_X, SAUCER_HW, SAUCER_BASE_Y, SAUCER_REINFORCE_AT, SAUCER_ZAP_RANGE, SAUCER_ZAP_EVERY,
-  saucerBonusCoins,
+  saucerBonusCoins, WEAPONS, SENTINEL, GARDIEN, ITEMS, ITEM_ORDER, sanitizeLoadout, slotCount,
 } from './data.js';
 
 const rnd = (a, b) => a + Math.random() * (b - a);
@@ -102,7 +102,9 @@ class Base {
 }
 
 export class Battle extends Base {
-  constructor({ levelId = 1, heroId = 'gaspard', upgrades = {}, vfx = true } = {}) {
+  constructor({
+    levelId = 1, heroId = 'gaspard', upgrades = {}, loadout = null, items = {}, vfx = true,
+  } = {}) {
     super(vfx);
     this.mode = 'battle';
     this.levelId = levelId;
@@ -137,11 +139,21 @@ export class Battle extends Base {
     const wsMax = Math.round(WORKSHOP_BASE_HP * (1 + 0.2 * this.lv('atelier')));
     this.workshop = { hp: wsMax, max: wsMax, hit: 0 };
     this.biscuits = START_BISCUITS;
+    this.maxBiscuits = BASE_MAX_BISCUITS + 50 * this.lv('panier');
     this.regen = BASE_REGEN * (1 + 0.15 * this.lv('biscuit'));
     this.summonCd = {};
     ALLY_ORDER.forEach((id) => { this.summonCd[id] = 0; });
-    this.specCdMax = SPECIALS.map((s) => this.specialCooldown(s.id));
+    this.skills = sanitizeLoadout(loadout || ['tarte', 'blizzard', 'cadeaux'], this.up).slice(0, slotCount(this.up));
+    this.specCdMax = this.skills.map((id) => this.specialCooldown(id));
     this.specCd = this.specCdMax.map((c) => c * 0.35);
+    this.items = { ...items };
+    this.itemCd = {};
+    ITEM_ORDER.forEach((id) => { this.itemCd[id] = 0; });
+    this.shieldT = 0;
+    this.itemsUsed = {};
+    this.weaponTier = Math.min(WEAPONS.length - 1, this.lv('weapon'));
+    this.weapon = WEAPONS[this.weaponTier];
+    this.defs = this.buildDefenses();
 
     this.hero = this.makeHero(this.heroDef);
     this.hero.max = Math.round(this.heroDef.hp * (1 + 0.15 * this.lv('heroHp')));
@@ -163,20 +175,34 @@ export class Battle extends Base {
   }
 
   specialCooldown(id) {
-    const base = SPECIALS.find((s) => s.id === id).cd;
-    return Math.max(base * 0.6, base * (1 - 0.05 * this.lv(`sp_${id}`)));
+    const base = SKILL_BY_ID[id].cd;
+    const cut = this.lv('cd_cut') ? 0.8 : 1;
+    return Math.max(base * 0.45, base * (1 - 0.05 * this.lv(`sp_${id}`)) * cut);
   }
 
   specialMul(id) {
     return (1 + 0.18 * this.lv(`sp_${id}`)) * this.heroDef.specialMul;
   }
 
-  allyMul(id) {
-    return 1 + 0.14 * this.lv(`ally_${id}`);
+  allyHpMul(id) {
+    return 1 + 0.14 * this.lv(`ally_${id}_hp`);
   }
 
-  get heroDmgMul() {
-    return 1 + 0.15 * this.lv('heroDmg');
+  allyDmgMul(id) {
+    return 1 + 0.14 * this.lv(`ally_${id}_dmg`);
+  }
+
+  allyCost(id) {
+    const c = ALLIES[id].cost;
+    return this.lv('ally_discount') ? Math.round(c * 0.8) : c;
+  }
+
+  get meleeMul() {
+    return this.weapon.mul;
+  }
+
+  get throwMul() {
+    return (1 + 0.15 * this.lv('heroThrow')) * (1 + (this.weapon.mul - 1) * 0.5);
   }
 
   get waveLabel() {
@@ -249,13 +275,15 @@ export class Battle extends Base {
   summon(id) {
     const def = ALLIES[id];
     if (!def || this.state !== 'playing') return false;
-    if (this.summonCd[id] > 0 || this.biscuits < def.cost || this.allies.length >= MAX_ALLIES) return false;
-    this.biscuits -= def.cost;
+    const cost = this.allyCost(id);
+    if (this.summonCd[id] > 0 || this.biscuits < cost || this.allies.length >= MAX_ALLIES) return false;
+    this.biscuits -= cost;
     this.summonCd[id] = def.cd;
-    const m = this.allyMul(id);
+    const mh = this.allyHpMul(id);
+    const md = this.allyDmgMul(id);
     const u = {
       uid: nextUid++, side: 'ally', id, def, x: WORKSHOP_EDGE + 14 + rnd(0, 8), y: rnd(LANE_MIN, LANE_MAX),
-      hw: def.hw, hp: def.hp * m, max: def.hp * m, dmg: def.dmg * m, cd: 0.2, slowT: 0, slowMul: 1,
+      hw: def.hw, hp: def.hp * mh, max: def.hp * mh, dmg: def.dmg * md, cd: 0.2, slowT: 0, slowMul: 1,
       freezeT: 0, anim: rnd(0, 10), walk: 0, atkT: 0, hitFlash: 0, healT: def.heal ? def.heal.every : 0, popT: 0.35,
     };
     this.allies.push(u);
@@ -268,8 +296,8 @@ export class Battle extends Base {
 
   useSpecial(i) {
     const h = this.hero;
-    if (this.state !== 'playing' || h.dead || this.specCd[i] > 0) return false;
-    const id = SPECIALS[i].id;
+    if (this.state !== 'playing' || h.dead || !this.skills[i] || this.specCd[i] > 0) return false;
+    const id = this.skills[i];
     const mul = this.specialMul(id);
     this.specCd[i] = this.specCdMax[i];
     h.atkT = 0.35;
@@ -317,8 +345,118 @@ export class Battle extends Base {
         });
       }
       this.emit('cadeaux');
+    } else if (id === 'chant') {
+      const amt = 0.3 * mul;
+      const heal = (t) => {
+        if (t.dead) return;
+        const add = Math.min(t.max - t.hp, t.max * amt);
+        if (add <= 0) return;
+        t.hp += add;
+        this.float(t.x, t.y - 85, `+${Math.round(add)}`, '#8dffb0', 15);
+      };
+      this.allies.forEach(heal);
+      heal(h);
+      const w = this.workshop;
+      w.hp = Math.min(w.max, w.hp + w.max * 0.06 * mul);
+      for (const a of [...this.allies, h]) this.spark(a.x, a.y - 50, ['#ffd86b', '#ffffff', '#8dffb0'], 7, 70, { grav: -50, shape: 'star' });
+      this.effects.push({ type: 'carol', t: 0, dur: 1.6, x: h.x, y: h.y });
+      this.emit('chant');
     }
     return true;
+  }
+
+  // ---------- objets consommables ----------
+
+  useItem(id) {
+    if (this.state !== 'playing' || !ITEMS[id] || (this.items[id] || 0) <= 0 || this.itemCd[id] > 0) return false;
+    const h = this.hero;
+    if (id === 'soin') {
+      const heal = (t) => {
+        if (t.dead) return;
+        const add = Math.min(t.max - t.hp, t.max * 0.45);
+        if (add <= 0) return;
+        t.hp += add;
+        this.float(t.x, t.y - 85, `+${Math.round(add)}`, '#8dffb0', 15);
+      };
+      this.allies.forEach(heal);
+      heal(h);
+      const w = this.workshop;
+      w.hp = Math.min(w.max, w.hp + w.max * 0.1);
+      for (const a of [...this.allies, h]) this.spark(a.x, a.y - 50, ['#c98a5a', '#ffffff', '#8dffb0'], 6, 70, { grav: -50 });
+      this.emit('heal');
+    } else if (id === 'etoile') {
+      this.shieldT = 6;
+      this.effects.push({ type: 'ring', t: 0, dur: 0.8, x: h.x, y: h.y - 4, r: 150, color: '#ffe680' });
+      this.emit('cadeaux');
+    } else if (id === 'panier') {
+      this.biscuits = Math.min(this.maxBiscuits, this.biscuits + 120);
+      this.float(h.x, h.y - 100, '+120', '#ffcf8a', 20);
+      this.spark(h.x, h.y - 60, ['#d9a05b', '#ffe08a', '#ffffff'], 14, 150, { up: 110, shape: 'star' });
+      this.emit('coin');
+    }
+    this.items[id]--;
+    this.itemsUsed[id] = (this.itemsUsed[id] || 0) + 1;
+    this.itemCd[id] = ITEMS[id].cd;
+    return true;
+  }
+
+  // ---------- défenses fixes (bonshommes de neige achetés à l'atelier) ----------
+
+  buildDefenses() {
+    const defs = [];
+    const n = Math.min(SENTINEL.slots.length, this.lv('sent_slots'));
+    for (let i = 0; i < n; i++) {
+      defs.push({
+        kind: 'sentinelle', x: SENTINEL.slots[i], y: 392, cd: 0.6 + i * 0.25, atkT: 0, face: 1, shots: 0,
+      });
+    }
+    const g = this.lv('gardien');
+    if (g > 0) {
+      defs.push({
+        kind: 'gardien', x: GARDIEN.x, y: 392, cd: 1, atkT: 0, face: 1, shots: 0, tier: g,
+      });
+    }
+    return defs;
+  }
+
+  updateDefenses(dt) {
+    for (const d of this.defs) {
+      d.atkT = Math.max(0, d.atkT - dt);
+      d.cd -= dt;
+      const gardien = d.kind === 'gardien';
+      const spec = gardien ? GARDIEN : SENTINEL;
+      const tier = gardien ? d.tier : 1;
+      let range = spec.range;
+      if (gardien) range += 25 * (tier - 1);
+      let best = null;
+      let bd = Infinity;
+      for (const e of this.enemies) {
+        if (e.dead) continue;
+        const dist = Math.abs(e.x - d.x);
+        if (dist <= range && dist < bd) { bd = dist; best = e; }
+      }
+      const sc = this.saucer;
+      if (!best && sc && !sc.dead && Math.abs(sc.x - sc.hw - d.x) <= range) best = sc;
+      if (!best) continue;
+      d.face = best.x >= d.x ? 1 : -1;
+      if (d.cd > 0) continue;
+      let dmg; let cdMax;
+      if (gardien) {
+        dmg = spec.dmg * (1 + 0.4 * (tier - 1)) * (tier === 3 ? 1.1 : 1);
+        cdMax = spec.cd * (tier === 3 ? 0.8 : 1);
+      } else {
+        dmg = spec.dmg * (1 + 0.22 * this.lv('sent_dmg'));
+        cdMax = spec.cd;
+      }
+      d.cd = cdMax;
+      d.atkT = 0.3;
+      d.shots++;
+      const owner = { x: d.x, y: d.y, hw: 18, side: 'ally' };
+      this.shoot(owner, best.x, dmg, spec.projSpeed, {
+        range, kind: gardien ? 'ice' : 'snow', y: d.y - 58, big: gardien,
+        slow: gardien ? { mul: Math.max(0.3, spec.slow - 0.08 * (tier - 1)), t: spec.slowT + 0.6 * (tier - 1) } : null,
+      });
+    }
   }
 
   aoe(x, r, dmg, opts = {}) {
@@ -339,6 +477,7 @@ export class Battle extends Base {
     if (t.isSaucer) { this.hurtSaucer(amount, opts); return; }
     if (t.dead) return;
     if (t.isHero && t.inv > 0) return;
+    if (t.side === 'ally' && this.shieldT > 0) { t.hitFlash = 0; return; }
     t.hp -= amount;
     t.hitFlash = 0.12;
     if (t.side === 'enemy') {
@@ -357,7 +496,7 @@ export class Battle extends Base {
     } else if (t.side === 'enemy') {
       const def = t.def;
       const gain = Math.round(def.reward * this.heroDef.biscuitMul);
-      this.biscuits = Math.min(MAX_BISCUITS, this.biscuits + gain);
+      this.biscuits = Math.min(this.maxBiscuits, this.biscuits + gain);
       this.coinsEarned += def.coins;
       this.kills++;
       if (!t.minion) this.defeated++;
@@ -501,7 +640,7 @@ export class Battle extends Base {
     this.projs.push({
       side: owner.side, x: owner.x + dir * (owner.hw + 6), y: opts.y || owner.y - 48, y0: opts.y || owner.y - 48,
       vx: dir * speed, dmg, kind: opts.kind || 'ball', t: 0,
-      life: ((opts.range || 300) + 80) / speed, big: !!opts.big, tint: opts.tint || 0,
+      life: ((opts.range || 300) + 80) / speed, big: !!opts.big, tint: opts.tint || 0, slow: opts.slow || null,
     });
     this.emit(owner.side === 'enemy' ? 'enemyShot' : 'shot');
   }
@@ -518,7 +657,8 @@ export class Battle extends Base {
         for (const e of this.enemies) {
           if (!e.dead && Math.abs(e.x - p.x) <= e.hw + 6) {
             this.hurt(e, p.dmg, { big: p.big });
-            this.spark(p.x, p.y, ['#ffffff', '#cfe9ff'], 5, 120);
+            if (p.slow && !e.dead) { e.slowMul = e.slowT > 0 ? Math.min(e.slowMul, p.slow.mul) : p.slow.mul; e.slowT = Math.max(e.slowT, p.slow.t); }
+            this.spark(p.x, p.y, p.slow ? ['#bfe6ff', '#ffffff', '#8fd3ff'] : ['#ffffff', '#cfe9ff'], 5, 120);
             gone = true;
             break;
           }
@@ -574,7 +714,7 @@ export class Battle extends Base {
           this.emit('giftHit');
           done = true;
         }
-      } else if (e.type === 'storm' || e.type === 'ring' || e.type === 'zap') {
+      } else if (e.type === 'storm' || e.type === 'ring' || e.type === 'zap' || e.type === 'carol') {
         if (e.t >= e.dur) done = true;
       }
       if (done) this.effects.splice(i, 1);
@@ -647,7 +787,7 @@ export class Battle extends Base {
       u.healT -= dt;
       if (u.healT <= 0) {
         u.healT = def.heal.every;
-        const amt = def.heal.amount * this.allyMul(u.id);
+        const amt = def.heal.amount * this.allyDmgMul(u.id);
         const heal = (t) => {
           if (t.dead || t.hp >= t.max || Math.abs(t.x - u.x) > def.heal.radius) return;
           t.hp = Math.min(t.max, t.hp + amt);
@@ -776,7 +916,7 @@ export class Battle extends Base {
           h.cdM = def.melee.cd;
           h.atkT = 0.25;
           h.atkKind = 'melee';
-          const dmg = def.melee.dmg * this.heroDmgMul;
+          const dmg = def.melee.dmg * this.meleeMul;
           this.hurt(target, dmg, { big: true });
           if (!target.isSaucer) {
             for (const o of this.enemies.slice()) {
@@ -790,7 +930,7 @@ export class Battle extends Base {
         h.cdR = def.ranged.cd;
         h.atkT = 0.22;
         h.atkKind = 'throw';
-        this.shoot(h, target.x, def.ranged.dmg * this.heroDmgMul, def.ranged.speed, {
+        this.shoot(h, target.x, def.ranged.dmg * this.throwMul, def.ranged.speed, {
           range: def.ranged.range, kind: 'bauble', y: h.y - 62, tint: (Math.random() * 4) | 0,
         });
       }
@@ -817,13 +957,16 @@ export class Battle extends Base {
       }
       return;
     }
-    this.biscuits = Math.min(MAX_BISCUITS, this.biscuits + this.regen * dt);
+    this.biscuits = Math.min(this.maxBiscuits, this.biscuits + this.regen * dt);
     for (const id of ALLY_ORDER) this.summonCd[id] = Math.max(0, this.summonCd[id] - dt);
     for (let i = 0; i < this.specCd.length; i++) this.specCd[i] = Math.max(0, this.specCd[i] - dt);
+    for (const id of ITEM_ORDER) this.itemCd[id] = Math.max(0, this.itemCd[id] - dt);
+    this.shieldT = Math.max(0, this.shieldT - dt);
 
     this.updateWaves(dt);
     this.updateHero(dt);
     this.updateSaucer(dt);
+    this.updateDefenses(dt);
     for (const a of this.allies.slice()) this.updateAlly(a, dt);
     for (const e of this.enemies.slice()) this.updateEnemy(e, dt);
     this.updateProjs(dt);

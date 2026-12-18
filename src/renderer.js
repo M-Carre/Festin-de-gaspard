@@ -1,12 +1,12 @@
 import {
-  WORLD_W, VIEW_H, WORKSHOP_EDGE, SAUCER_X, SAUCER_HW, SPAWN_X,
+  WORLD_W, VIEW_H, WORKSHOP_EDGE, SAUCER_X, SAUCER_HW, SPAWN_X, ZONES,
 } from './data.js';
+import { Decor } from './decor.js';
 import {
   INK, DRAWERS, ell, poly, rr, drawPie, drawGiftBox, drawCoal, drawFeastTable, drawBaubleProj,
 } from './art.js';
 
 const TAU = Math.PI * 2;
-const GROUND_Y = 372;
 
 function seeded(seed) {
   let s = seed;
@@ -21,12 +21,9 @@ export class Renderer {
     this.cam = 0;
     this.scale = 1;
     const r = seeded(42);
-    this.stars = Array.from({ length: 70 }, () => ({ x: r() * WORLD_W, y: r() * 200, s: 0.6 + r() * 1.6, p: r() * 6 }));
-    this.snow = Array.from({ length: 110 }, () => ({ x: r() * WORLD_W, y: r() * VIEW_H, z: 0.4 + r() * 1.2, p: r() * 6 }));
-    this.trees = [];
-    for (let i = 0; i < 27; i++) this.trees.push({ x: 230 + i * 48 + r() * 30, h: 90 + r() * 70, layer: 0, hue: r() });
-    for (let i = 0; i < 17; i++) this.trees.push({ x: 200 + i * 80 + r() * 40, h: 130 + r() * 60, layer: 1, hue: r() });
-    this.hills = Array.from({ length: 19 }, (_, i) => ({ x: i * 90 - 60, h: 40 + r() * 60 }));
+    this.decor = new Decor();
+    this.levelKey = null;
+    this.smokeSeed = r();
     this.time = 0;
     this.shakeX = 0;
     this.manualCam = 0;
@@ -45,6 +42,7 @@ export class Renderer {
     this.cv.style.height = `${cssH}px`;
     this.scale = this.cv.width / viewW;
     this.cssScale = cssW / viewW;
+    this.decor.setScale(this.scale);
   }
 
   get maxCam() {
@@ -91,20 +89,27 @@ export class Renderer {
     const cam = this.cam;
     const sh = game.shake > 0 ? (Math.random() - 0.5) * 8 * Math.min(1, game.shake * 3) : 0;
 
+    const key = game.mode === 'bonus' ? 'bonus' : game.levelId;
+    if (this.levelKey !== key) { this.levelKey = key; this.decor.setLevel(key); }
+    const dec = this.decor;
+    const worldW = game.worldW || WORLD_W;
+    dec.time = t;
     c.save();
     c.translate(sh, sh * 0.6);
-    this.drawSky(c, t, cam);
-    this.drawFar(c, t, cam);
+    dec.drawSky(c, t, cam, this.viewW);
+    dec.drawFar(c, t, cam, this.viewW, worldW);
+    dec.drawMid(c, t, cam, this.viewW);
     c.save();
     c.translate(-cam, 0);
-    this.drawGround(c, t);
+    dec.drawGround(c, t, cam, this.viewW, worldW, game);
     this.drawWorkshop(c, game, t);
     if (game.saucer) this.drawSaucer(c, game, t);
     else this.drawPortal(c, game, t);
     this.drawWorld(c, game, t);
+    dec.drawFront(c, t, cam, this.viewW, worldW);
     c.restore();
-    this.drawSnow(c, dt, cam, 1);
-    this.drawForeground(c, cam);
+    dec.drawSnow(c, dt, cam, this.viewW);
+    dec.drawForeground(c, t, cam, this.viewW, worldW);
     c.restore();
     this.drawStorm(c, game, t);
     this.drawFlash(c, game);
@@ -113,146 +118,6 @@ export class Renderer {
   }
 
   // ------------------------------------------------------------ décor
-
-  drawSky(c, t, cam) {
-    const w = this.viewW;
-    const g = c.createLinearGradient(0, 0, 0, 380);
-    g.addColorStop(0, '#141f4d');
-    g.addColorStop(0.5, '#3b57a5');
-    g.addColorStop(0.85, '#e8a2a6');
-    g.addColorStop(1, '#ffd0a8');
-    c.fillStyle = g;
-    c.fillRect(0, 0, w, 400);
-    for (const s of this.stars) {
-      const x = ((s.x - cam * 0.05) % WORLD_W + WORLD_W) % WORLD_W;
-      if (x > w) continue;
-      c.globalAlpha = 0.45 + 0.5 * Math.sin(t * 2 + s.p);
-      c.fillStyle = '#fff';
-      c.beginPath(); c.arc(x, s.y, s.s, 0, TAU); c.fill();
-    }
-    c.globalAlpha = 1;
-    for (let i = 0; i < 3; i++) {
-      c.beginPath();
-      const base = 70 + i * 28;
-      c.moveTo(0, base);
-      for (let x = 0; x <= w; x += 24) c.lineTo(x, base + Math.sin((x + cam * 0.1) * 0.012 + t * 0.5 + i * 2) * 26 + Math.sin(x * 0.03 + t) * 6);
-      for (let x = w; x >= 0; x -= 24) c.lineTo(x, base + 60 + Math.sin((x + cam * 0.1) * 0.01 + t * 0.4 + i) * 20);
-      c.closePath();
-      const gr = c.createLinearGradient(0, base - 20, 0, base + 90);
-      const col = ['120,255,190', '110,200,255', '190,140,255'][i];
-      gr.addColorStop(0, `rgba(${col},0)`);
-      gr.addColorStop(0.4, `rgba(${col},0.22)`);
-      gr.addColorStop(1, `rgba(${col},0)`);
-      c.fillStyle = gr;
-      c.fill();
-    }
-    const mx = 720 - cam * 0.08;
-    const mg = c.createRadialGradient(mx, 95, 10, mx, 95, 110);
-    mg.addColorStop(0, 'rgba(255,248,210,.55)');
-    mg.addColorStop(1, 'rgba(255,248,210,0)');
-    c.fillStyle = mg; c.fillRect(mx - 120, 0, 240, 240);
-    ell(c, mx, 95, 30, 30, '#fff7d6', null);
-    ell(c, mx - 9, 88, 6, 5, 'rgba(210,200,160,.55)', null);
-    ell(c, mx + 10, 102, 8, 6, 'rgba(210,200,160,.45)', null);
-    ell(c, mx + 6, 84, 3.5, 3, 'rgba(210,200,160,.5)', null);
-  }
-
-  drawFar(c, t, cam) {
-    c.save();
-    c.translate(-cam * 0.2, 0);
-    c.fillStyle = '#9fb6e6';
-    c.beginPath(); c.moveTo(-100, 330);
-    for (const [x, h] of [[0, 120], [120, 70], [260, 150], [420, 80], [560, 170], [720, 90], [860, 140], [1020, 80], [1180, 150], [1320, 90]]) c.lineTo(x, 330 - h);
-    c.lineTo(1420, 330); c.closePath(); c.fill();
-    c.fillStyle = '#eaf3ff';
-    for (const [x, h] of [[0, 120], [260, 150], [560, 170], [860, 140], [1180, 150]]) {
-      c.beginPath(); c.moveTo(x - 32, 330 - h + 48); c.lineTo(x, 330 - h); c.lineTo(x + 32, 330 - h + 48); c.lineTo(x + 14, 330 - h + 40); c.lineTo(x, 330 - h + 52); c.lineTo(x - 14, 330 - h + 40); c.closePath(); c.fill();
-    }
-    c.restore();
-    c.save();
-    c.translate(-cam * 0.45, 0);
-    c.fillStyle = '#d4e3f7';
-    c.beginPath(); c.moveTo(-60, 360);
-    for (const h of this.hills) { c.quadraticCurveTo(h.x + 45, 360 - h.h, h.x + 90, 360); }
-    c.lineTo(1800, 380); c.lineTo(-60, 380); c.closePath(); c.fill();
-    c.restore();
-    for (const layer of [0, 1]) {
-      c.save();
-      c.translate(-cam * (layer ? 0.75 : 0.6), 0);
-      for (const tr of this.trees) {
-        if (tr.layer !== layer) continue;
-        this.drawTree(c, tr.x, layer ? 392 : 372, tr.h * (layer ? 1 : 0.8), t, tr.hue, layer);
-      }
-      c.restore();
-    }
-  }
-
-  drawTree(c, x, y, h, t, hue, layer) {
-    const w = h * 0.42;
-    rr(c, x - 4, y - 10, 8, 12, 2, '#6b4429', null);
-    const tiers = 3;
-    for (let i = 0; i < tiers; i++) {
-      const ty = y - 8 - (i * h) / (tiers + 0.6);
-      const tw = w * (1 - i * 0.24);
-      const th = (h / tiers) * 1.05;
-      poly(c, [[x - tw, ty], [x, ty - th], [x + tw, ty]], layer ? '#1e5d49' : '#2a7357', null);
-      poly(c, [[x - tw * 0.55, ty - th * 0.45], [x, ty - th], [x + tw * 0.55, ty - th * 0.45], [x + tw * 0.2, ty - th * 0.36], [x, ty - th * 0.48], [x - tw * 0.2, ty - th * 0.36]], '#f4f9ff', null);
-      const cols = ['#ff595e', '#ffca3a', '#6be7ff', '#ff9be0'];
-      for (let k = 0; k < 3; k++) {
-        const f = (k + 1) / 4;
-        const lx = x - tw * (1 - f) + (k % 2 ? 4 : -4) + tw * f * 0.2;
-        const ly = ty - th * 0.2 * (k + 1) * 0.7;
-        c.globalAlpha = 0.5 + 0.5 * Math.sin(t * 3 + hue * 10 + i + k);
-        c.fillStyle = cols[(i + k) % 4];
-        c.beginPath(); c.arc(lx, ly, 2.2, 0, TAU); c.fill();
-      }
-      c.globalAlpha = 1;
-    }
-    star4(c, x, y - 10 - h * 0.9, 4, '#ffd23f');
-  }
-
-  drawGround(c, t) {
-    const g = c.createLinearGradient(0, GROUND_Y, 0, VIEW_H);
-    g.addColorStop(0, '#f7fbff');
-    g.addColorStop(0.35, '#e1edfb');
-    g.addColorStop(1, '#b7cdeb');
-    c.fillStyle = g;
-    c.beginPath(); c.moveTo(0, GROUND_Y + 8);
-    for (let x = 0; x <= WORLD_W; x += 40) c.lineTo(x, GROUND_Y + Math.sin(x * 0.02) * 6);
-    c.lineTo(WORLD_W, VIEW_H); c.lineTo(0, VIEW_H); c.closePath(); c.fill();
-    c.strokeStyle = 'rgba(120,150,200,.25)'; c.lineWidth = 2;
-    for (let i = 0; i < 5; i++) {
-      c.beginPath();
-      const y = 392 + i * 22;
-      c.moveTo(0, y);
-      for (let x = 0; x <= WORLD_W; x += 60) c.quadraticCurveTo(x + 30, y + 5 + (i % 2) * 3, x + 60, y);
-      c.stroke();
-    }
-    // bonhomme de neige, cadeaux, poteaux de sucre d'orge
-    this.drawSnowman(c, 352, 388);
-    this.drawSnowman(c, 790, 392);
-    this.drawSnowman(c, 1120, 388);
-    for (let i = 0; i < 10; i++) this.drawCandyPost(c, 290 + i * 118, 452, i % 2);
-  }
-
-  drawSnowman(c, x, y) {
-    ell(c, x, y - 12, 20, 14, '#fff', '#9fb6e6', 2);
-    ell(c, x, y - 34, 14, 12, '#fff', '#9fb6e6', 2);
-    ell(c, x, y - 52, 10, 9, '#fff', '#9fb6e6', 2);
-    poly(c, [[x, y - 52], [x + 12, y - 50], [x, y - 48]], '#ff8c42', INK, 1.5);
-    ell(c, x - 3, y - 54, 1.4, 1.4, INK, null); ell(c, x + 3, y - 54, 1.4, 1.4, INK, null);
-    rr(c, x - 9, y - 66, 18, 4, 1, '#d62839', INK, 1.5);
-    rr(c, x - 6, y - 78, 12, 13, 2, '#d62839', INK, 1.5);
-    rr(c, x - 10, y - 46, 20, 4, 2, '#2a9d8f', INK, 1.5);
-  }
-
-  drawCandyPost(c, x, y, k) {
-    c.lineCap = 'round';
-    c.beginPath(); c.moveTo(x, y); c.lineTo(x, y - 34); c.arc(x + 6, y - 34, 6, Math.PI, 0);
-    c.lineWidth = 8; c.strokeStyle = INK; c.stroke();
-    c.lineWidth = 5; c.strokeStyle = '#fff'; c.stroke();
-    c.setLineDash([5, 6]); c.strokeStyle = k ? '#d62839' : '#2a9d48'; c.stroke(); c.setLineDash([]);
-  }
 
   drawWorkshop(c, game, t) {
     const w = game.workshop;
@@ -559,8 +424,21 @@ export class Renderer {
     const cy = h / 2;
     const danger = game.enemies.some((e) => e.x < 330);
     rr(c, 1, 1, w - 2, h - 2, (h - 2) / 2, 'rgba(10,16,44,.78)', danger && Math.sin(t * 8) > 0 ? '#ff6b6b' : 'rgba(255,255,255,.4)', 2);
-    c.strokeStyle = 'rgba(255,255,255,.18)'; c.lineWidth = 2;
-    c.beginPath(); c.moveTo(this.radarX(0), cy + 6); c.lineTo(this.radarX(this.worldW), cy + 6); c.stroke();
+    const ZC = { atelier: '#ffb066', village: '#ffd86b', foret: '#4fbf86', pont: '#b08a5a', lac: '#7fd6ff', soucoupe: '#c98aff' };
+    if ((this.worldW || WORLD_W) > 2000) {
+      for (const z of ZONES) {
+        c.fillStyle = ZC[z.id]; c.globalAlpha = 0.45;
+        c.fillRect(this.radarX(z.from), cy + 9, this.radarX(z.to) - this.radarX(z.from) - 1, 3);
+      }
+      c.globalAlpha = 1;
+    } else {
+      c.strokeStyle = 'rgba(255,255,255,.18)'; c.lineWidth = 2;
+      c.beginPath(); c.moveTo(this.radarX(0), cy + 6); c.lineTo(this.radarX(this.worldW), cy + 6); c.stroke();
+    }
+    for (const d of game.defs || []) {
+      c.fillStyle = d.kind === 'gardien' ? '#8fd3ff' : '#ffffff';
+      c.beginPath(); c.moveTo(this.radarX(d.x), cy - 6); c.lineTo(this.radarX(d.x) - 3.5, cy + 1); c.lineTo(this.radarX(d.x) + 3.5, cy + 1); c.closePath(); c.fill();
+    }
     const x0 = this.radarX(this.cam);
     const x1 = this.radarX(this.cam + this.viewW);
     rr(c, x0, 3, Math.max(6, x1 - x0), h - 6, 5, 'rgba(255,255,255,.16)', '#fff', 1.5);
@@ -627,6 +505,7 @@ export class Renderer {
   drawWorld(c, game, t) {
     if (game.mode === 'bonus') { this.drawBonusWorld(c, game, t); return; }
     const drawables = [];
+    for (const d of game.defs) this.drawDefense(c, d, t);
     for (const a of game.allies) drawables.push(a);
     for (const e of game.enemies) drawables.push(e);
     if (!game.hero.dead) drawables.push(game.hero);
@@ -635,6 +514,20 @@ export class Renderer {
     this.drawProjectiles(c, game);
     this.drawEffects(c, game, t);
     this.drawFx(c, game);
+  }
+
+  drawDefense(c, d, t) {
+    const fn = DRAWERS[d.kind];
+    c.save();
+    c.translate(d.x, d.y + 6);
+    c.scale(d.face, 1);
+    fn(c, { t: t + d.x * 0.01, atk: d.atkT > 0 ? Math.min(1, d.atkT / 0.3) : 0 });
+    c.restore();
+    if (d.atkT > 0.2) {
+      c.globalAlpha = Math.min(1, (d.atkT - 0.2) * 8);
+      ell(c, d.x + d.face * 44, d.y - 44, 8, 6, d.kind === 'gardien' ? '#bfe9ff' : '#ffffff', null);
+      c.globalAlpha = 1;
+    }
   }
 
   drawUnit(c, u, game) {
@@ -652,8 +545,13 @@ export class Renderer {
     const atkDur = u.isHero ? (u.atkKind === 'melee' ? 0.25 : 0.22) : 0.28;
     fn(c, {
       t: frozen ? u.anim : u.anim * 1.0, walk: frozen ? 0 : u.walk,
-      atk: u.atkT > 0 ? Math.min(1, u.atkT / atkDur) : 0, kind, rage: u.rage,
+      atk: u.atkT > 0 ? Math.min(1, u.atkT / atkDur) : 0, kind, rage: u.rage, weapon: u.isHero ? game.weaponTier : 0,
     });
+    if (game.shieldT > 0 && u.side === 'ally') {
+      c.globalAlpha = 0.28 + 0.12 * Math.sin(game.t * 10 + u.x);
+      ell(c, 0, -(u.isHero ? 50 : 36), u.hw + 12, u.isHero ? 58 : 46, '#ffe680', '#fff3b0', 2.5);
+      c.globalAlpha = 1;
+    }
     if (frozen) {
       c.globalAlpha = 0.5; c.fillStyle = '#bfe6ff';
       rr(c, -u.hw - 6, -(u.def.id === 'boss' ? 170 : 90), u.hw * 2 + 12, u.def.id === 'boss' ? 170 : 90, 10, 'rgba(160,220,255,.55)', '#e8f6ff', 2.5);
@@ -687,6 +585,11 @@ export class Renderer {
       c.save(); c.translate(p.x, p.y);
       if (p.kind === 'bauble') drawBaubleProj(c, p.tint);
       else if (p.kind === 'snow') { ell(c, 0, 0, 6.5, 6.5, '#ffffff', '#8fb7e0', 1.8); }
+      else if (p.kind === 'ice') {
+        c.rotate(Math.atan2(0, p.vx) + (p.vx < 0 ? Math.PI : 0));
+        poly(c, [[-12, 0], [-3, -6], [14, 0], [-3, 6]], '#bfe9ff', '#2c6aa8', 2);
+        poly(c, [[-8, 0], [-2, -3], [8, 0], [-2, 3]], '#ffffff', null);
+      }
       else if (p.kind === 'sauce') { ell(c, 0, 0, 7, 7, '#ff6b3d', INK, 1.8); ell(c, -2, -2, 2, 2, '#ffd0a8', null); }
       else if (p.kind === 'raclette') {
         ell(c, 0, 0, 13, 13, '#ffd23f', INK, 2.2); ell(c, -3, -3, 3, 3, '#fff3a6', null);
@@ -711,6 +614,20 @@ export class Renderer {
         const y = -40 + (e.y - -40) * p * p;
         c.globalAlpha = 0.2 + 0.2 * p; ell(c, e.x, e.y, 22 * p, 6 * p, '#000', null); c.globalAlpha = 1;
         c.save(); c.translate(e.x, y); c.rotate(Math.sin(e.t * 9) * 0.3); drawGiftBox(c, e.color, 1.3); c.restore();
+      } else if (e.type === 'carol') {
+        const p = e.t / e.dur;
+        for (let k = 0; k < 6; k++) {
+          const a = (k / 6) * TAU + p * 3;
+          const r = 24 + p * 70;
+          c.globalAlpha = 1 - p;
+          c.font = '900 22px ui-rounded, system-ui, sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle';
+          c.lineWidth = 3; c.strokeStyle = 'rgba(30,20,50,.8)';
+          const txt = k % 2 ? '♪' : '♫';
+          c.strokeText(txt, e.x + Math.cos(a) * r, e.y - 60 + Math.sin(a) * r * 0.5 - p * 26);
+          c.fillStyle = ['#ffd23f', '#8dffb0', '#ff9be0'][k % 3];
+          c.fillText(txt, e.x + Math.cos(a) * r, e.y - 60 + Math.sin(a) * r * 0.5 - p * 26);
+        }
+        c.globalAlpha = 1;
       } else if (e.type === 'zap') {
         this.drawZap(c, e);
       } else if (e.type === 'ring') {
@@ -780,31 +697,6 @@ export class Renderer {
       c.fillText('Aïe !', h.x, h.y - 120);
     }
     this.drawFx(c, game);
-  }
-
-  drawSnow(c, dt, cam, vis) {
-    c.fillStyle = '#fff';
-    const w = this.viewW;
-    for (const s of this.snow) {
-      s.y += (22 + 36 * s.z) * dt;
-      s.x += (Math.sin(this.time * 0.8 + s.p) * 12 - 8) * dt * s.z;
-      if (s.y > VIEW_H + 6) { s.y = -6; s.x = Math.random() * WORLD_W; }
-      let x = (((s.x - cam * (0.6 + 0.4 * s.z)) % WORLD_W) + WORLD_W) % WORLD_W;
-      if (x > w + 6) continue;
-      c.globalAlpha = 0.55 + 0.35 * s.z * 0.8;
-      c.beginPath(); c.arc(x, s.y, 1 + s.z * 1.5, 0, TAU); c.fill();
-    }
-    c.globalAlpha = 1;
-  }
-
-  drawForeground(c, cam) {
-    c.save();
-    c.translate(-cam * 1.1, 0);
-    c.fillStyle = '#f7fbff';
-    c.beginPath(); c.moveTo(-60, VIEW_H);
-    for (let x = -60; x <= WORLD_W + 120; x += 80) c.quadraticCurveTo(x + 40, 482 + ((x / 80) % 2) * 10, x + 80, 494);
-    c.lineTo(WORLD_W + 120, VIEW_H); c.closePath(); c.fill();
-    c.restore();
   }
 
   drawStorm(c, game, t) {

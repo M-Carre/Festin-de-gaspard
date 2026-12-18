@@ -84,7 +84,7 @@ function santaHat(c, x, y, rot, scale = 1, color = '#d62839', fur = '#ffffff') {
 }
 
 export function drawGaspard(c, p) {
-  const { t = 0, walk = 0, atk = 0, kind = 'melee' } = p;
+  const { t = 0, walk = 0, atk = 0, kind = 'melee', weapon = 0 } = p;
   const sw = Math.sin(t * 11) * walk;
   const bob = Math.abs(Math.sin(t * 11)) * 3.5 * walk + Math.sin(t * 3) * 0.9;
   const swing = atk > 0 ? 1 - atk : 0;
@@ -117,16 +117,13 @@ export function drawGaspard(c, p) {
   ell(c, ax, ay, 6.5, 6.5, '#ffe0b0');
   if (kind === 'melee' && atk > 0) {
     c.save(); c.translate(ax, ay); c.rotate(-1.4 + swing * 3.2);
-    limb(c, 0, 0, 22, 0, 4, '#8d99ae');
-    ell(c, 32, 0, 13, 13, '#4a4e57');
-    ell(c, 32, 0, 8, 8, '#6c717d', null);
+    drawWeapon(c, weapon, 1);
     c.restore();
   } else if (kind !== 'melee' && atk > 0 && swing < 0.5) {
     ell(c, ax + 4, ay - 6, 7, 7, '#e63946');
   } else if (atk === 0) {
     c.save(); c.translate(ax, ay); c.rotate(0.9);
-    limb(c, 0, 0, 14, 0, 4, '#8d99ae');
-    ell(c, 21, 0, 10, 10, '#4a4e57');
+    drawWeapon(c, weapon, 0.72);
     c.restore();
   }
   // tête
@@ -161,7 +158,7 @@ export function drawGaspard(c, p) {
 }
 
 export function drawPraline(c, p) {
-  const { t = 0, walk = 0, atk = 0, kind = 'melee' } = p;
+  const { t = 0, walk = 0, atk = 0, kind = 'melee', weapon = 0 } = p;
   const sw = Math.sin(t * 14) * walk;
   const bob = Math.abs(Math.sin(t * 14)) * 3 * walk + Math.sin(t * 3) * 0.7;
   const swing = atk > 0 ? 1 - atk : 0;
@@ -185,17 +182,13 @@ export function drawPraline(c, p) {
   ell(c, ax, ay, 5.5, 5.5, '#fff1d6');
   if (kind === 'melee' && atk > 0) {
     c.save(); c.translate(ax, ay); c.rotate(-1.4 + swing * 3.2);
-    limb(c, 0, 0, 18, 0, 3.5, '#d62839');
-    limb(c, 6, 0, 8, 0, 3.5, '#ffffff');
-    limb(c, 13, 0, 15, 0, 3.5, '#ffffff');
+    drawWeapon(c, weapon, 0.85);
     c.restore();
   } else if (kind !== 'melee' && atk > 0 && swing < 0.5) {
     ell(c, ax + 3, ay - 5, 6, 6, '#2a9d8f');
   } else if (atk === 0) {
     c.save(); c.translate(ax, ay); c.rotate(0.9);
-    limb(c, 0, 0, 14, 0, 3.5, '#d62839');
-    limb(c, 5, 0, 7, 0, 3.5, '#ffffff');
-    limb(c, 10, 0, 12, 0, 3.5, '#ffffff');
+    drawWeapon(c, weapon, 0.62);
     c.restore();
   }
   const hx = 12; const hy = -58 - bob;
@@ -529,7 +522,7 @@ export function drawBoss(c, p) {
 }
 
 export const DRAWERS = {
-  gaspard: drawGaspard, praline: drawPraline,
+  gaspard: drawGaspard, praline: drawPraline, sentinelle: drawSentinelle, gardien: drawGardien,
   lutin: drawLutin, canard: drawCanard, renne: drawRenne, cochon: drawCochon,
   radis: drawRadis, brocoli: drawBrocoli, tomate: drawTomate, chou: drawChou, boss: drawBoss,
 };
@@ -633,6 +626,192 @@ export function drawBaubleProj(c, tint = 0) {
   c.strokeStyle = 'rgba(255,255,255,.6)'; c.lineWidth = 1.5; c.beginPath(); c.moveTo(-6, 2); c.lineTo(6, 2); c.stroke();
 }
 
+// ---------------------------------------------------------------- armes du héros (0 cuillère, 1 rouleau, 2 poêle, 3 louche dorée)
+
+export function drawWeapon(c, tier = 0, k = 1) {
+  c.save();
+  c.scale(k, k);
+  if (tier === 0) {
+    limb(c, 0, 0, 24, 0, 4, '#b8854e');
+    ell(c, 33, 0, 11, 8.5, '#d9a468');
+    ell(c, 34, -1, 6.5, 4.5, '#b8854e', null);
+  } else if (tier === 1) {
+    limb(c, -4, 0, 4, 0, 4, '#8d5a2b');
+    rr(c, 4, -7, 28, 14, 6, '#e8c58b', INK, 2.4);
+    c.strokeStyle = 'rgba(120,80,30,.45)'; c.lineWidth = 1.5;
+    for (const x of [10, 17, 24]) { c.beginPath(); c.moveTo(x, -6); c.lineTo(x, 6); c.stroke(); }
+    limb(c, 32, 0, 40, 0, 4, '#8d5a2b');
+    ell(c, 41, 0, 4.2, 4.2, '#d9a468', INK, 1.8);
+  } else if (tier === 2) {
+    limb(c, 0, 0, 22, 0, 4, '#8d99ae');
+    ell(c, 32, 0, 14, 14, '#4a4e57');
+    ell(c, 32, 0, 9, 9, '#6c717d', null);
+    ell(c, 28, -4, 3, 2.2, 'rgba(255,255,255,.35)', null);
+  } else {
+    limb(c, 0, 0, 30, 0, 4, '#e6b422');
+    ell(c, 40, 3, 12, 11, '#ffd23f');
+    ell(c, 42, 4, 7.5, 7, '#f3a51d', null);
+    ell(c, 37, -2, 3.6, 2.4, 'rgba(255,255,255,.75)', null);
+    ell(c, 0, 0, 4, 4, '#d62839', INK, 1.5);
+  }
+  c.restore();
+}
+
+// ---------------------------------------------------------------- défenses fixes : bonshommes de neige achetés à l'atelier
+
+function snowBall(c, x, y, rx, ry, rim = '#8fb7e0') {
+  ell(c, x, y, rx, ry, '#ffffff', rim, 2.4);
+  ell(c, x - rx * 0.3, y - ry * 0.3, rx * 0.35, ry * 0.3, 'rgba(190,220,255,.6)', null);
+}
+
+export function drawSentinelle(c, p) {
+  const { t = 0, atk = 0 } = p;
+  const kick = atk > 0 ? Math.sin(atk * Math.PI) : 0;
+  const sway = Math.sin(t * 2.2) * 1.2;
+  // socle doré : montre que ce bonhomme est une défense, pas un simple décor
+  ell(c, 0, 4, 34, 9, 'rgba(10,20,60,.3)', null);
+  ell(c, 0, 1, 28, 7, '#c1121f', INK, 2.2);
+  ell(c, 0, -1, 22, 4.5, '#ffd23f', null);
+  snowBall(c, 0, -18, 22, 17);
+  snowBall(c, sway * 0.5, -42, 16, 14);
+  snowBall(c, sway, -62, 12, 11);
+  rr(c, -15, -52 + sway * 0.3, 30, 7, 3.5, '#2a9d8f', INK, 2);
+  rr(c, -5, -52, 9, 18, 3, '#2a9d8f', INK, 2);
+  for (const y of [-40, -29]) ell(c, 0, y, 2.2, 2.2, INK, null);
+  for (const dx of [-4.5, 4.5]) ell(c, sway + dx, -65, 1.7, 1.9, INK, null);
+  poly(c, [[sway + 2, -62], [sway + 17, -59.5], [sway + 2, -57]], '#ff8c42', INK, 1.6);
+  rr(c, sway - 14, -75, 28, 5, 2, '#d62839', INK, 2);
+  rr(c, sway - 9, -91, 18, 17, 3, '#d62839', INK, 2);
+  rr(c, sway - 9, -80, 18, 4, 1, '#ffd23f', null);
+  star(c, sway, -97, 6, '#ffd23f');
+  // bras-branche et lance-boules de neige
+  c.lineCap = 'round';
+  c.beginPath(); c.moveTo(-14, -42); c.lineTo(-30, -52 - sway); c.lineWidth = 6; c.strokeStyle = INK; c.stroke();
+  c.lineWidth = 3; c.strokeStyle = '#8d5a2b'; c.stroke();
+  c.save(); c.translate(12, -42);
+  c.rotate(-0.35 + kick * 0.25);
+  rr(c, -2 - kick * 5, -8, 34, 16, 6, '#8d99ae', INK, 2.4);
+  rr(c, 28 - kick * 5, -10, 8, 20, 3, '#5a5e68', INK, 2);
+  ell(c, 6 - kick * 5, 0, 4, 4, '#ffd23f', INK, 1.5);
+  if (atk > 0 && atk > 0.5) ell(c, 42, 0, 7 * (atk - 0.5) * 2 + 2, 7 * (atk - 0.5) * 2 + 2, '#ffffff', null);
+  c.restore();
+}
+
+export function drawGardien(c, p) {
+  const { t = 0, atk = 0 } = p;
+  const kick = atk > 0 ? Math.sin(atk * Math.PI) : 0;
+  const glow = 0.5 + 0.5 * Math.sin(t * 3);
+  ell(c, 0, 4, 40, 10, 'rgba(10,20,60,.3)', null);
+  ell(c, 0, 1, 33, 8, '#1d4e89', INK, 2.4);
+  ell(c, 0, -1, 26, 5, '#8fd3ff', null);
+  const g = c.createRadialGradient(0, -48, 6, 0, -48, 80);
+  g.addColorStop(0, `rgba(150,225,255,${0.35 + glow * 0.25})`); g.addColorStop(1, 'rgba(150,225,255,0)');
+  c.fillStyle = g; c.fillRect(-80, -130, 160, 160);
+  ell(c, 0, -20, 27, 21, '#cfeeff', '#4a9fd8', 2.8);
+  ell(c, 0, -52, 20, 17, '#dff4ff', '#4a9fd8', 2.8);
+  ell(c, 0, -78, 15, 14, '#eefaff', '#4a9fd8', 2.8);
+  for (const [x, y, rx, ry] of [[-9, -26, 7, 4], [8, -58, 6, 3.5], [-4, -82, 5, 3]]) ell(c, x, y, rx, ry, 'rgba(255,255,255,.7)', null);
+  for (const [x, y] of [[-8, -80], [8, -80]]) ell(c, x, y, 2.6, 3, '#1d4e89', null);
+  poly(c, [[0, -76], [15, -72], [0, -69]], '#8fd3ff', '#4a9fd8', 1.6);
+  rr(c, -18, -65, 36, 8, 4, '#4361ee', INK, 2);
+  poly(c, [[-14, -90], [-8, -112], [-2, -92], [0, -120], [3, -92], [10, -112], [14, -90]], '#bfe9ff', '#2c6aa8', 2.4);
+  star(c, 0, -125, 6, '#fff3a6');
+  c.lineCap = 'round';
+  c.beginPath(); c.moveTo(-22, -52); c.lineTo(-42, -64); c.lineWidth = 7; c.strokeStyle = INK; c.stroke();
+  c.lineWidth = 3.5; c.strokeStyle = '#8fd3ff'; c.stroke();
+  c.save(); c.translate(18, -52); c.rotate(-0.2 + kick * 0.2);
+  poly(c, [[-4 - kick * 6, -9], [30 - kick * 6, -12], [38 - kick * 6, 0], [30 - kick * 6, 12], [-4 - kick * 6, 9]], '#8fd3ff', '#2c6aa8', 2.4);
+  poly(c, [[6 - kick * 6, -4], [30 - kick * 6, -6], [30 - kick * 6, 6], [6 - kick * 6, 4]], '#e6f7ff', null);
+  c.restore();
+}
+
+// ---------------------------------------------------------------- icônes d'objets et de catégories
+
+function drawMug(c, s = 1) {
+  c.save(); c.scale(s, s);
+  rr(c, -15, -24, 28, 28, 7, '#d62839', INK, 2.5);
+  c.beginPath(); c.arc(15, -11, 8, -1.4, 1.4); c.lineWidth = 5; c.strokeStyle = INK; c.stroke();
+  c.lineWidth = 2.4; c.strokeStyle = '#d62839'; c.stroke();
+  ell(c, -1, -24, 13, 4.5, '#6b3a1e', INK, 2);
+  ell(c, -1, -25, 8, 2.4, '#a1622f', null);
+  for (const x of [-6, 3]) { c.beginPath(); c.moveTo(x, -30); c.quadraticCurveTo(x + 4, -36, x, -42); c.lineWidth = 2.5; c.strokeStyle = 'rgba(255,255,255,.8)'; c.stroke(); }
+  rr(c, -15, -12, 28, 5, 2, '#fff', null);
+  c.restore();
+}
+
+function drawStarShield(c, s = 1) {
+  c.save(); c.scale(s, s);
+  c.beginPath();
+  c.moveTo(0, 8); c.bezierCurveTo(-22, -2, -22, -18, -22, -24); c.lineTo(0, -30); c.lineTo(22, -24);
+  c.bezierCurveTo(22, -18, 22, -2, 0, 8); c.closePath();
+  stroke(c, '#4361ee', INK, 2.6);
+  star(c, 0, -14, 12, '#ffd23f');
+  c.restore();
+}
+
+function drawBasket(c, s = 1) {
+  c.save(); c.scale(s, s);
+  rr(c, -20, -18, 40, 22, 6, '#c9974e', INK, 2.5);
+  c.strokeStyle = '#8a5a22'; c.lineWidth = 1.6;
+  for (let x = -12; x <= 12; x += 8) { c.beginPath(); c.moveTo(x, -17); c.lineTo(x, 3); c.stroke(); }
+  c.beginPath(); c.arc(0, -18, 15, Math.PI, 0); c.lineWidth = 5; c.strokeStyle = INK; c.stroke();
+  c.lineWidth = 2.6; c.strokeStyle = '#c9974e'; c.stroke();
+  for (const [x, y] of [[-10, -22], [0, -26], [10, -22]]) { c.save(); c.translate(x, y); drawBiscuit(c, 8); c.restore(); }
+  c.restore();
+}
+
+function drawBook(c, s = 1) {
+  c.save(); c.scale(s, s);
+  rr(c, -20, -24, 40, 30, 4, '#2a9d48', INK, 2.5);
+  rr(c, -16, -20, 32, 22, 2, '#fff4dc', INK, 1.6);
+  c.strokeStyle = '#c1121f'; c.lineWidth = 2;
+  for (const y of [-14, -9, -4]) { c.beginPath(); c.moveTo(-11, y); c.lineTo(11, y); c.stroke(); }
+  poly(c, [[-4, 6], [-4, 14], [2, 10], [8, 14], [8, 6]], '#d62839', INK, 1.8);
+  c.restore();
+}
+
+function drawSlot(c, s = 1) {
+  c.save(); c.scale(s, s);
+  rr(c, -20, -24, 40, 36, 8, 'rgba(255,255,255,.18)', INK, 2.5);
+  c.setLineDash([5, 4]); c.strokeStyle = '#ffd23f'; c.lineWidth = 3; c.strokeRect(-14, -18, 28, 24); c.setLineDash([]);
+  c.fillStyle = '#ffd23f'; c.fillRect(-2.5, -13, 5, 14); c.fillRect(-8, -8.5, 16, 5);
+  c.restore();
+}
+
+function drawHourglass(c, s = 1) {
+  c.save(); c.scale(s, s);
+  rr(c, -16, -30, 32, 6, 3, '#8d5a2b', INK, 2);
+  rr(c, -16, 8, 32, 6, 3, '#8d5a2b', INK, 2);
+  c.beginPath(); c.moveTo(-12, -24); c.lineTo(12, -24); c.lineTo(2, -8); c.lineTo(12, 8); c.lineTo(-12, 8); c.lineTo(-2, -8); c.closePath();
+  stroke(c, 'rgba(190,230,255,.75)', INK, 2.4);
+  poly(c, [[-9, -23], [9, -23], [1, -10], [-1, -10]], '#ffd23f', null);
+  poly(c, [[-9, 7], [9, 7], [4, 0], [-4, 0]], '#ffd23f', null);
+  c.restore();
+}
+
+function drawNotes(c, s = 1) {
+  c.save(); c.scale(s, s);
+  c.fillStyle = INK; c.strokeStyle = INK; c.lineCap = 'round';
+  ell(c, -10, 8, 7, 5.5, '#d62839', INK, 2, -0.3); ell(c, 10, 2, 7, 5.5, '#2a9d48', INK, 2, -0.3);
+  c.lineWidth = 3; c.beginPath(); c.moveTo(-5, 7); c.lineTo(-5, -20); c.lineTo(15, -26); c.lineTo(15, 0); c.stroke();
+  c.lineWidth = 6; c.beginPath(); c.moveTo(-5, -20); c.lineTo(15, -26); c.stroke();
+  c.lineWidth = 2.4; c.strokeStyle = '#ffd23f'; c.beginPath(); c.moveTo(-5, -20); c.lineTo(15, -26); c.stroke();
+  c.restore();
+}
+
+function drawBauble(c, s = 1) {
+  c.save(); c.scale(s, s);
+  drawBaubleProj(c, 0);
+  c.scale(1.6, 1.6);
+  c.restore();
+}
+
+function drawPanIcon(c, s = 1) {
+  c.save(); c.scale(s, s); c.translate(-8, 0); c.rotate(-0.35);
+  drawWeapon(c, 2, 1);
+  c.restore();
+}
+
 export const ICONS = {
   gaspard: { fn: (c) => drawGaspard(c, { t: 0.3 }), box: [-6, -62, 136] },
   praline: { fn: (c) => drawPraline(c, { t: 0.3 }), box: [2, -48, 100] },
@@ -648,6 +827,20 @@ export const ICONS = {
   heart: { fn: (c) => drawHeart(c, 1.2), box: [0, -6, 64] },
   fist: { fn: (c) => drawFist(c, 1.2), box: [0, -20, 64] },
   atelier: { fn: (c) => drawAtelierIcon(c, 1.3), box: [0, -20, 70] },
+  sentinelle: { fn: (c) => drawSentinelle(c, { t: 0.3 }), box: [0, -52, 128] },
+  gardien: { fn: (c) => drawGardien(c, { t: 0.3 }), box: [0, -62, 148] },
+  cuillere: { fn: (c) => { c.translate(-18, 6); c.rotate(-0.6); drawWeapon(c, 0, 1.15); }, box: [0, 0, 64] },
+  rouleau: { fn: (c) => { c.translate(-18, 6); c.rotate(-0.6); drawWeapon(c, 1, 1.05); }, box: [0, 0, 64] },
+  poele: { fn: (c) => { c.translate(-18, 6); c.rotate(-0.6); drawWeapon(c, 2, 1.1); }, box: [0, 0, 64] },
+  louche: { fn: (c) => { c.translate(-18, 6); c.rotate(-0.6); drawWeapon(c, 3, 1.1); }, box: [0, 0, 64] },
+  soin: { fn: (c) => drawMug(c, 1.3), box: [0, -10, 58] },
+  etoile: { fn: (c) => drawStarShield(c, 1.3), box: [0, -10, 60] },
+  panier: { fn: (c) => drawBasket(c, 1.2), box: [0, -10, 64] },
+  livre: { fn: (c) => drawBook(c, 1.2), box: [0, -8, 64] },
+  slot: { fn: (c) => drawSlot(c, 1.2), box: [0, -6, 64] },
+  sablier: { fn: (c) => drawHourglass(c, 1.2), box: [0, -8, 64] },
+  chant: { fn: (c) => drawNotes(c, 1.3), box: [0, -8, 64] },
+  bauble: { fn: (c) => drawBauble(c, 2.2), box: [0, 0, 44] },
 };
 
 const iconCache = {};
